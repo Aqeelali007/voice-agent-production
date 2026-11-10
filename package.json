@@ -1,0 +1,8 @@
+{
+  "name": "voice-agent",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ]
+}

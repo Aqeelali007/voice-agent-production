@@ -1,0 +1,96 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* Dark mode follows the operating system. */
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+/*
+ * Design tokens: the only place colours and radii are defined (SPEC-prototype.md, "Design").
+ * Components never use raw values; they use the Tailwind names mapped below
+ * (bg-background, text-muted-foreground, bg-primary, rounded-xl, ...).
+ */
+:root {
+  color-scheme: light dark;
+
+  --surface: #fafafa; /* page and sidebar */
+  --surface-raised: #ffffff; /* panels, inputs, popovers */
+  --surface-sunken: #f4f4f5; /* hover and selected fills */
+  --text: #18181b;
+  --text-muted: #52525b;
+  --border: #e4e4e7;
+  --accent: #3f6f6a; /* the one brand colour: primary actions, focus rings, links */
+  --accent-text: #ffffff; /* text on --accent */
+  --danger: #b42318;
+
+  --radius-control: 6px;
+  --radius-panel: 10px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #09090b;
+    --surface-raised: #18181b;
+    --surface-sunken: #27272a;
+    --text: #fafafa;
+    --text-muted: #a1a1aa;
+    --border: #27272a;
+    --accent: #7fb3ac;
+    --accent-text: #09090b;
+    --danger: #f97066;
+  }
+}
+
+/*
+ * shadcn/ui's names, mapped onto the tokens. Careful: shadcn's "accent" (bg-accent) is its hover fill,
+ * not our --accent; our --accent is shadcn's "primary" (bg-primary, text-primary).
+ */
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-sans);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --color-background: var(--surface);
+  --color-foreground: var(--text);
+  --color-card: var(--surface-raised);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--surface-raised);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-text);
+  --color-secondary: var(--surface-sunken);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--surface-sunken);
+  --color-muted-foreground: var(--text-muted);
+  --color-accent: var(--surface-sunken);
+  --color-accent-foreground: var(--text);
+  --color-destructive: var(--danger);
+  --color-border: var(--border);
+  --color-input: var(--border);
+  --color-ring: var(--accent);
+
+  --color-sidebar: var(--surface);
+  --color-sidebar-foreground: var(--text);
+  --color-sidebar-primary: var(--accent);
+  --color-sidebar-primary-foreground: var(--accent-text);
+  --color-sidebar-accent: var(--surface-sunken);
+  --color-sidebar-accent-foreground: var(--text);
+  --color-sidebar-border: var(--border);
+  --color-sidebar-ring: var(--accent);
+
+  /* Controls (buttons, inputs, menu items) use md/lg; panels use xl/2xl. */
+  --radius-sm: 4px;
+  --radius-md: var(--radius-control);
+  --radius-lg: var(--radius-control);
+  --radius-xl: var(--radius-panel);
+  --radius-2xl: var(--radius-panel);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background font-sans text-sm text-foreground antialiased;
+  }
+}
