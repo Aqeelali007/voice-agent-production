@@ -132,12 +132,195 @@
           "type": "number",
           "minimum": 0.5,
           "maximum": 2
+        },
+        "pitch": {
+          "type": "number",
+          "minimum": -0.75,
+          "maximum": 0.75
+        },
+        "expressiveness": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 1
         }
       },
       "required": [
         "provider",
         "voice_id",
         "speed"
+      ],
+      "additionalProperties": false
+    },
+    "speech": {
+      "type": "object",
+      "properties": {
+        "backchannel": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "min_speech_secs": {
+              "type": "number",
+              "minimum": 2,
+              "maximum": 10
+            },
+            "cooldown_secs": {
+              "type": "number",
+              "minimum": 4,
+              "maximum": 60
+            }
+          },
+          "required": [
+            "enabled",
+            "min_speech_secs",
+            "cooldown_secs"
+          ],
+          "additionalProperties": false
+        },
+        "match_caller_pace": {
+          "type": "boolean"
+        },
+        "honorific": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "pronunciations": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "word": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60
+              },
+              "say_as": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              }
+            },
+            "required": [
+              "word",
+              "say_as"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "backchannel",
+        "match_caller_pace",
+        "pronunciations"
+      ],
+      "additionalProperties": false
+    },
+    "call_limit": {
+      "type": "object",
+      "properties": {
+        "max_seconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 7200
+        },
+        "warn_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 600
+        }
+      },
+      "required": [
+        "max_seconds",
+        "warn_seconds"
+      ],
+      "additionalProperties": false
+    },
+    "handoff": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "team": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "hours": {
+          "maxItems": 14,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "days": {
+                "minItems": 1,
+                "maxItems": 7,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "mon",
+                    "tue",
+                    "wed",
+                    "thu",
+                    "fri",
+                    "sat",
+                    "sun"
+                  ]
+                }
+              },
+              "opens": {
+                "type": "string",
+                "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+              },
+              "closes": {
+                "type": "string",
+                "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+              }
+            },
+            "required": [
+              "days",
+              "opens",
+              "closes"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "max_wait_secs": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 600
+        },
+        "fallback": {
+          "type": "string",
+          "enum": [
+            "callback",
+            "message",
+            "end"
+          ]
+        },
+        "callback_allowed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled",
+        "hours",
+        "timezone",
+        "max_wait_secs",
+        "fallback",
+        "callback_allowed"
       ],
       "additionalProperties": false
     },

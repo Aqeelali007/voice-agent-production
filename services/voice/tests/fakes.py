@@ -5,15 +5,68 @@ import asyncio
 import json
 from pathlib import Path
 
-from pipecat.frames.frames import LLMTextFrame, TTSAudioRawFrame
+from pipecat.audio.turn.smart_turn.base_smart_turn import BaseSmartTurn
+from pipecat.audio.vad.vad_analyzer import VADAnalyzer
+from pipecat.frames.frames import FunctionCallFromLLM, LLMTextFrame, TTSAudioRawFrame
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.services.sarvam.llm import SarvamLLMService
 from pipecat.services.tts_service import TTSService
+from websockets.protocol import State
 
-from voice.config import AgentConfig
+from voice.handoff import TransferResult
+from voice.spec import Handoff, parse_spec
 
-FIXTURE = Path(__file__).parents[3] / "packages/agent-config/fixtures/valid/restaurant-booking-telugu.json"
-CONFIG = AgentConfig.model_validate(json.loads(FIXTURE.read_text("utf-8")))
+FIXTURE = Path(__file__).parents[3] / "packages/agent-config/fixtures/spec/valid/gas-support-telugu.json"
+SPEC = parse_spec(json.loads(FIXTURE.read_text("utf-8")))
+HANDOFF = {
+    "enabled": True,
+    "team": "the duty manager",
+    "destination": "+91 40 1234 5678",
+    "hours": [],  # any time
+    "timezone": "Asia/Kolkata",
+    "max_wait_secs": 30,
+    "fallback": "callback",
+    "callback_allowed": True,
+}
+
+
+def with_handoff(spec=SPEC, **changes):
+    """The spec with human handoff set up as HANDOFF, with `changes`."""
+    return spec.model_copy(update={"handoff": Handoff.model_validate({**HANDOFF, **changes})})
+
+
+class FakeTransfer:
+    """The transfer seam, simulated: answers every transfer with `result` (or raises it), after `delay`."""
+
+    def __init__(self, result=None, delay=0.0):
+        self.result = result or TransferResult(True)
+        self.delay = delay
+        self.calls = []
+
+    async def transfer(self, destination, summary, transcript):
+        self.calls.append((destination, summary, transcript))
+        await asyncio.sleep(self.delay)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+class FakeApi:
+    """The dashboard's runtime API, simulated: tool outcomes are queued per tool, calls are recorded."""
+
+    def __init__(self, outcomes=None, passages=None):
+        self.outcomes = {k: list(v) for k, v in (outcomes or {}).items()}
+        self.passages = passages or []
+        self.calls = []
+
+    async def run_tool(self, tool_id, tool_input):
+        self.calls.append((tool_id, tool_input))
+        queued = self.outcomes.get(tool_id)
+        return queued.pop(0) if queued else {"ok": True, "status": 200, "result": '{"done": true}'}
+
+    async def search(self, query):
+        self.calls.append(("search", query))
+        return {"passages": self.passages}
 
 
 class FakeLLM(SarvamLLMService):
@@ -32,6 +85,50 @@ class FakeLLM(SarvamLLMService):
             await asyncio.sleep(self.delay)
             await self.push_frame(LLMTextFrame(word + " "))
             self.sent += 1
+
+
+class ScriptedLLM(SarvamLLMService):
+    """Answers each LLM run with its next step: text to say, ("call", function, args) to call one of the
+    step's functions the way a real LLM does, or an exception to fail like an API error."""
+
+    def __init__(self, *steps):
+        super().__init__(api_key="test")
+        self.steps = list(steps)
+        self.contexts = []
+
+    async def _process_context(self, context):
+        self.contexts.append([dict(m) for m in context.messages])
+        step = self.steps.pop(0) if self.steps else "Okay."
+        if isinstance(step, Exception):
+            raise step
+        if isinstance(step, str):
+            await self.push_frame(LLMTextFrame(step))
+            return
+        _, name, args = step
+        call = FunctionCallFromLLM(
+            function_name=name, tool_call_id=f"call_{len(self.contexts)}", arguments=args, context=context
+        )
+        await self.run_function_calls([call])
+
+
+class FakeSimulator:
+    """The scenario test's caller and business systems, scripted: the caller's lines in order, then done."""
+
+    def __init__(self, lines, tool_outcome=None):
+        self.lines = list(lines)
+        self.tool_outcome = tool_outcome or {"ok": True, "status": 200, "result": '{"status": "on the way"}'}
+        self.seen = []  # the conversation the caller had heard at each of its turns
+        self.tools = []
+
+    async def caller(self, scenario, turns):
+        self.seen.append(turns)
+        return self.lines.pop(0) if self.lines else None
+
+    async def tool(self, scenario, tool, tool_input):
+        self.tools.append((tool.id, tool_input))
+        if isinstance(self.tool_outcome, Exception):
+            raise self.tool_outcome
+        return self.tool_outcome
 
 
 class FakeTTS(TTSService):
@@ -54,3 +151,67 @@ class FakeTransport:
 
 def FakeSTT():  # noqa: N802 - reads like the other fakes
     return IdentityFilter()
+
+
+class FakeVAD(VADAnalyzer):
+    """Silero's place, without the model: any audio that isn't digital silence is speech. When the VAD says
+    the caller started or stopped (start_secs, stop_secs) is still Pipecat's own counting."""
+
+    def num_frames_required(self):
+        return 512  # as Silero at 16 kHz
+
+    def voice_confidence(self, buffer):
+        return 1.0 if any(buffer) else 0.0
+
+    def _get_smoothed_volume(self, audio):
+        return 1.0
+
+
+class FakeSmartTurn(BaseSmartTurn):
+    """Smart Turn's place: a scripted verdict (True: the caller is done) each time the VAD hears them stop."""
+
+    def __init__(self, *verdicts, **kwargs):
+        super().__init__(**kwargs)
+        self.verdicts = list(verdicts)
+
+    def _predict_endpoint(self, audio_array):
+        done = self.verdicts.pop(0) if self.verdicts else True
+        return {"prediction": int(done), "probability": float(done)}
+
+
+class FakeScribe:
+    """Scribe v2 Realtime's socket, in memory: records what the STT sends, and answers each commit with the
+    next transcript after `delay` seconds, as Scribe does with word timestamps on (every word sure)."""
+
+    state = State.OPEN
+
+    def __init__(self, *transcripts, delay=0.0):
+        self.transcripts = list(transcripts)
+        self.delay = delay
+        self.sent = []
+        self._replies = asyncio.Queue()
+
+    async def send(self, message):
+        message = json.loads(message)
+        self.sent.append(message)
+        if message["commit"]:
+            text = self.transcripts.pop(0) if self.transcripts else ""
+            # Timestamps on (TurnCommitElevenLabsSTT): each commit gets both; Pipecat uses the second.
+            words = [{"text": w, "type": "word", "logprob": 0.0} for w in text.split()]
+            for reply in (
+                {"message_type": "committed_transcript", "text": text},
+                {"message_type": "committed_transcript_with_timestamps", "text": text, "words": words},
+            ):
+                asyncio.get_running_loop().call_later(self.delay, self._replies.put_nowait, json.dumps(reply))
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return await self._replies.get()
+
+    async def ping(self):  # Pipecat checks a reconnected socket with it
+        pass
+
+    async def close(self):
+        self.state = State.CLOSED

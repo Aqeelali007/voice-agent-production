@@ -87,6 +87,92 @@ export const Tool = z.strictObject({
   integration_id: z.uuid().nullable(), // null until the user connects an integration
 });
 
+/** How the agent delivers speech; optional in a spec, and DEFAULT_SPEECH applies when it's absent. */
+export const Speech = z.strictObject({
+  // Short listening sounds ("mm-hmm") while the caller speaks for a while.
+  backchannel: z.strictObject({
+    enabled: z.boolean(),
+    min_speech_secs: z.number().min(2).max(10),
+    cooldown_secs: z.number().min(4).max(60),
+  }),
+  match_caller_pace: z.boolean(), // speed up or slow down by up to 10% with the caller
+  honorific: text.max(40).optional(), // how to address callers, e.g. "అండి", "जी", "sir or madam"
+  pronunciations: z.array(z.strictObject({ word: text.max(60), say_as: text.max(120) })).max(50),
+});
+
+// Ranges said in words: the dashboard shows these fields in its own units (minutes or seconds).
+const LONGEST_CALL = "The longest call must be from 1 minute to 2 hours.";
+const WARNING = "The warning must come from 0 seconds to 10 minutes before the end.";
+const MAX_WAIT = "The longest wait for someone to answer must be from 10 seconds to 10 minutes.";
+/** How long a call may last; absent: no limit. The runtime ends the call at max_seconds, warning the caller
+ * warn_seconds before (0: no warning). */
+export const CallLimit = z
+  .strictObject({
+    max_seconds: z.number().int(LONGEST_CALL).min(60, LONGEST_CALL).max(7200, LONGEST_CALL), // 1 minute to 2 hours
+    warn_seconds: z.number().int(WARNING).min(0, WARNING).max(600, WARNING),
+  })
+  .refine((l) => l.warn_seconds < l.max_seconds, {
+    path: ["warn_seconds"],
+    message: "The warning must come before the end of the call.",
+  });
+
+export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Write times like 09:00 or 18:30.");
+/**
+ * The time zones handoff hours can be in: IANA names exactly as written, case included (the runtime's time zone
+ * database is case-sensitive), from this platform's list. The dashboard offers exactly these.
+ * shortcut: Node's ICU still lists India as Asia/Calcutta and has no UTC entry, so the builder's Asia/Kolkata
+ * and UTC are added; revisit if another renamed zone is needed.
+ */
+export const TIME_ZONES: readonly string[] = [
+  ...new Set([...Intl.supportedValuesOf("timeZone"), "Asia/Kolkata", "UTC"]),
+].sort();
+const ZONES = new Set(TIME_ZONES);
+const timezone = z
+  .string()
+  .refine((name) => ZONES.has(name), "Choose a time zone from the list, like Asia/Kolkata.");
+
+/**
+ * Handing a caller to a person: the settings every transfer runs with, whether the agent offers it (the
+ * transfer_to_person function), a human_handoff step reaches it, or an escalation rule calls for it. Absent
+ * or disabled: the agent never offers a person, and a human_handoff step offers the fallback instead.
+ */
+export const Handoff = z
+  .strictObject({
+    enabled: z.boolean(),
+    team: text.max(80).optional(), // who takes over, as callers would hear it, e.g. "our billing team"
+    destination: z.string().trim().min(1, "Say where transfers go.").max(200).optional(), // the number or address a transfer goes to; never in the prompt
+    // When the team takes calls; none: any time. Overnight hours close the next day.
+    hours: z
+      .array(
+        z
+          .strictObject({
+            days: z.array(z.enum(WEEKDAYS)).min(1, "Choose at least one day for each set of hours.").max(7),
+            opens: time,
+            closes: time,
+          })
+          .refine((h) => h.opens !== h.closes, {
+            message: "Opening and closing times must differ.",
+          })
+          .refine((h) => new Set(h.days).size === h.days.length, {
+            message: "A day is listed twice.",
+          }),
+      )
+      .max(14),
+    timezone,
+    max_wait_secs: z.number().int(MAX_WAIT).min(10, MAX_WAIT).max(600, MAX_WAIT), // how long a transfer may wait for someone to answer
+    fallback: z.enum(["callback", "message", "end"]), // when no one can take the call
+    callback_allowed: z.boolean(), // the agent may promise that someone calls back
+  })
+  .refine((h) => !h.enabled || h.destination, {
+    path: ["destination"],
+    message: "Say where transfers go.",
+  })
+  .refine((h) => h.fallback !== "callback" || h.callback_allowed, {
+    path: ["fallback"],
+    message: "A call back can't be the fallback unless call backs are allowed.",
+  });
+
 export const AgentSpec = z.strictObject({
   spec_version: z.literal(2),
   agent: z.strictObject({
@@ -112,11 +198,18 @@ export const AgentSpec = z.strictObject({
       path: ["secondary"],
       message: "The primary language can't also be a secondary language.",
     }),
+  // Speed for every voice; pitch (Sarvam bulbul:v4-flash) and expressiveness (Sarvam bulbul:v3's
+  // "temperature") only where the voice supports them: the dashboard checks which voice takes what.
   voice: z.strictObject({
     provider: z.enum(["sarvam", "cartesia"]),
     voice_id: text,
     speed: z.number().min(0.5).max(2),
+    pitch: z.number().min(-0.75).max(0.75).optional(),
+    expressiveness: z.number().min(0.01).max(1).optional(),
   }),
+  speech: Speech.optional(), // no default: stored specs are hashed, so parsing must not add keys
+  call_limit: CallLimit.optional(),
+  handoff: Handoff.optional(),
   objectives: z.array(text),
   workflow: z.strictObject({
     nodes: z.array(WorkflowNode).min(1),
@@ -149,4 +242,24 @@ export type WorkflowNode = z.infer<typeof WorkflowNode>;
 export type WorkflowEdge = z.infer<typeof WorkflowEdge>;
 export type Tool = z.infer<typeof Tool>;
 export type AgentSpec = z.infer<typeof AgentSpec>;
+export type Speech = z.infer<typeof Speech>;
+export type CallLimit = z.infer<typeof CallLimit>;
+export type Handoff = z.infer<typeof Handoff>;
+
+/** What the dashboard shows for a spec without `handoff`: off, any time, nothing offered instead. */
+export const DEFAULT_HANDOFF: Handoff = {
+  enabled: false,
+  hours: [],
+  timezone: "Asia/Kolkata",
+  max_wait_secs: 60,
+  fallback: "end",
+  callback_allowed: false,
+};
+
+/** The speech settings of a spec without `speech`; the runtime (voice/spec.py) uses the same. */
+export const DEFAULT_SPEECH: Speech = {
+  backchannel: { enabled: false, min_speech_secs: 3, cooldown_secs: 8 },
+  match_caller_pace: true,
+  pronunciations: [],
+};
 export type NodeType = (typeof NODE_TYPES)[number];

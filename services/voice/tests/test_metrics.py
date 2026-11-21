@@ -1,12 +1,19 @@
 import asyncio
+from types import SimpleNamespace
 
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
+    FunctionCallResultFrame,
+    FunctionCallsStartedFrame,
     InputAudioRawFrame,
+    InterimTranscriptionFrame,
+    LLMFullResponseStartFrame,
     LLMTextFrame,
     TranscriptionFrame,
     TTSAudioRawFrame,
+    UserStoppedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.observers.base_observer import FramePushed
 from pipecat.processors.frame_processor import FrameDirection
@@ -64,7 +71,8 @@ async def speak(observer, from_ms, to_ms):
 def test_figures_are_ms_after_the_caller_stopped():
     times = TurnTimes(speech_end=1_000 * MS, stt_final=2_150 * MS, llm_first_token=2_600 * MS)
     times.tts_first_byte, times.audio_out = 2_900 * MS, 3_050 * MS
-    assert times.figures() == {
+    figures = times.figures()
+    assert {key: figures[key] for key in ("stt_final", "llm_first_token", "tts_first_byte", "audio_out")} == {
         "stt_final": 1_150,
         "llm_first_token": 1_600,
         "tts_first_byte": 1_900,
@@ -92,7 +100,24 @@ async def test_times_a_turn_and_reports_it_when_the_reply_starts_playing():
     await push(observer, BotStartedSpeakingFrame(), 2_950)
     await asyncio.sleep(0)  # event handlers run as tasks
 
-    figures = {"stt_final": 1_150, "llm_first_token": 1_600, "tts_first_byte": 1_900, "audio_out": 2_050}
+    figures = {
+        "stt_final": 1_150,
+        "llm_first_token": 1_600,
+        "tts_first_byte": 1_900,
+        "audio_out": 2_050,
+        "turn_type": "plain",
+        "trace": {
+            "vad_stop": None,
+            "stt_partial": None,
+            "stt_final": 1_150,
+            "turn_complete": None,
+            "user_turn_end": None,
+            "llm_requests": [],
+            "functions": [],
+            "tts_first_byte": 1_900,
+            "audio_out": 2_050,
+        },
+    }
     assert observer.turns == sent == [figures]
 
 
@@ -108,7 +133,24 @@ async def test_a_new_transcript_restarts_the_turn_from_the_latest_speech():
     await push(observer, BotStartedSpeakingFrame(), 4_200)
 
     assert observer.turns == [
-        {"stt_final": 1_100, "llm_first_token": 1_500, "tts_first_byte": 1_700, "audio_out": 1_800}
+        {
+            "stt_final": 1_100,
+            "llm_first_token": 1_500,
+            "tts_first_byte": 1_700,
+            "audio_out": 1_800,
+            "turn_type": "plain",
+            "trace": {
+                "vad_stop": None,
+                "stt_partial": None,
+                "stt_final": 1_100,
+                "turn_complete": None,
+                "user_turn_end": None,
+                "llm_requests": [],
+                "functions": [],
+                "tts_first_byte": 1_700,
+                "audio_out": 1_800,
+            },
+        }
     ]
 
 
@@ -125,3 +167,79 @@ async def test_a_transcript_the_vad_did_not_hear_is_not_timed():
     await push(observer, BotStartedSpeakingFrame(), 4_600)
 
     assert len(observer.turns) == 1
+
+
+async def test_trace_separates_provider_ttft_from_turn_and_tool_wait(monkeypatch):
+    from voice import metrics, pipeline
+
+    observer = LatencyObserver(vad=FakeVAD())
+    await speak(observer, 100, 900)
+    await push(observer, VADUserStoppedSpeakingFrame(stop_secs=0.25), 1_100)
+    await push(
+        observer,
+        InterimTranscriptionFrame(text="where is", user_id="caller", timestamp=""),
+        1_200,
+    )
+    await push(observer, pipeline.SmartTurnCompleteFrame(), 1_300)
+    await push(observer, transcript("where is my cylinder?"), 2_050)
+    await push(observer, UserStoppedSpeakingFrame(), 2_060)
+    await push(observer, LLMFullResponseStartFrame(), 2_100)
+    await push(observer, metrics.LLMProviderOutputFrame(), 2_150)
+    await push(
+        observer,
+        FunctionCallsStartedFrame(
+            function_calls=[SimpleNamespace(function_name="run_check_delivery_status", tool_call_id="call_1")]
+        ),
+        2_200,
+    )
+    await push(
+        observer,
+        FunctionCallResultFrame(
+            function_name="run_check_delivery_status",
+            tool_call_id="call_1",
+            arguments={},
+            result={},
+        ),
+        2_600,
+    )
+    await push(observer, LLMFullResponseStartFrame(), 2_700)
+    await push(observer, metrics.LLMProviderOutputFrame(), 2_750)
+    await push(observer, LLMTextFrame("It is"), 2_800)
+    await push(observer, tts_audio(), 3_000)
+    await push(observer, BotStartedSpeakingFrame(), 3_100)
+
+    turn = observer.turns[0]
+    assert turn["turn_type"] == "tool"
+    assert turn["trace"] == {
+        "vad_stop": 200,
+        "stt_partial": 300,
+        "stt_final": 1_150,
+        "turn_complete": 400,
+        "user_turn_end": 1_160,
+        "llm_requests": [
+            {
+                "start": 1_200,
+                "first_output": 1_250,
+                "provider_ttft": 50,
+                "first_token": None,
+                "ttft": None,
+            },
+            {
+                "start": 1_800,
+                "first_output": 1_850,
+                "provider_ttft": 50,
+                "first_token": 1_900,
+                "ttft": 100,
+            },
+        ],
+        "functions": [
+            {
+                "name": "run_check_delivery_status",
+                "start": 1_300,
+                "end": 1_700,
+                "duration": 400,
+            }
+        ],
+        "tts_first_byte": 2_100,
+        "audio_out": 2_200,
+    }

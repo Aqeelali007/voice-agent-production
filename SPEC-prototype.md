@@ -40,7 +40,7 @@ services/voice (Python, Pipecat) ─────┘
 | Dashboard and API | Next.js (App Router), TS strict, Tailwind 4 + shadcn/ui | as in the tenancy-auth spec |
 | DB | SQLite + Drizzle | Postgres later |
 | Voice runtime | **Pipecat** (Python ≥ 3.11, managed with `uv`), browser audio over its **SmallWebRTC** transport, using the JS client `@pipecat-ai/small-webrtc-transport` with `PipecatClient` | P2P WebRTC, no media server to run. Pipecat has Sarvam STT/TTS services; Sarvam publishes a Pipecat production guide plus Exotel/Twilio guides, for later. |
-| VAD and turns | The STT vendor's own: Scribe ends a turn after `TURN_SILENCE_SECS` (default 1.0) of silence; Soniox uses its endpointing (changed 2026-11-10 from Silero VAD plus Pipecat's turn analyzer) | |
+| VAD and turns | Silero VAD and Smart Turn v3 decide the caller's turn; Scribe commits only at its end (changed back 2026-11-12 from Scribe's own VAD, `TURN_SILENCE_SECS`; see services/voice/README.md, "Turn-taking"). Soniox uses its endpointing | |
 | LLM (live calls, setup AI, summaries, eval judge) | **Sarvam-hosted Gemma 4 31B**: model id `gemma4`, `POST https://api.sarvam.ai/v2/chat/completions` | founder's choice. Supports tool calling. The setup AI may use `reasoning_effort`; live calls don't (latency). |
 | STT | **ElevenLabs Scribe v2 realtime** (`scribe_v2_realtime`), Soniox `stt-rt-v5` as fallback (changed 2026-11-09 from Saaras v3) | pinned to one language at a time; the LLM's `set_language` tool switches Telugu ↔ Hindi mid-call. |
 | TTS, stock voices | **Sarvam Bulbul** `bulbul:v4-flash` (224 personas) and `bulbul:v3` (37 speakers) | 11 languages including `te-IN`. Each speaker works only with its own model, so the voice decides the model (`voice/tts.py`). |

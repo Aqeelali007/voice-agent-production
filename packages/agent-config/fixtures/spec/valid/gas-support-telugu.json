@@ -15,6 +15,12 @@
     "keep_english_terms": true
   },
   "voice": { "provider": "sarvam", "voice_id": "kavitha_te_conversation", "speed": 1 },
+  "speech": {
+    "backchannel": { "enabled": true, "min_speech_secs": 3, "cooldown_secs": 8 },
+    "match_caller_pace": true,
+    "honorific": "అండి",
+    "pronunciations": [{ "word": "LPG", "say_as": "ఎల్ పీ జీ" }]
+  },
   "objectives": ["Place correct cylinder orders", "Tell callers where their delivery is", "Log every complaint"],
   "workflow": {
     "nodes": [

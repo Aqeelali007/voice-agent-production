@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { AgentSpec } from "./spec";
+import { AgentSpec, CallLimit, DEFAULT_SPEECH, Handoff, Speech } from "./spec";
 import { validateWorkflow } from "./workflow";
 
 const dir = join(import.meta.dirname, "fixtures", "spec");
@@ -19,6 +19,30 @@ describe("agent spec shape", () => {
 
   it.each(fixtures("invalid"))("rejects %s", (_, json) => {
     expect(AgentSpec.safeParse(json).success).toBe(false);
+  });
+
+  it("leaves speech out when a spec has none, and its defaults are valid speech settings", () => {
+    const json = read("valid", "minimal-receptionist-hindi.json");
+    expect(AgentSpec.parse(json)).toEqual(json); // parsing adds no keys: stored specs are hashed
+    expect(Speech.parse(DEFAULT_SPEECH)).toEqual(DEFAULT_SPEECH);  });
+
+  it("keeps the call limit and handoff as given; a switched-off handoff needs no destination yet", () => {
+    const json = read("valid", "receptionist-call-limit-and-handoff.json") as AgentSpec;
+    expect(AgentSpec.parse(json)).toEqual(json);
+    const { destination: _, ...rest } = json.handoff!;
+    expect(Handoff.safeParse({ ...rest, enabled: false }).success).toBe(true);
+    expect(Handoff.safeParse({ ...rest, enabled: true }).success).toBe(false);
+    for (const [zone, ok] of [
+      ["Asia/Kolkata", true],
+      ["Asia/Calcutta", true],
+      ["Europe/London", true],
+      ["UTC", true],
+      ["asia/kolkata", false], // the runtime's zone names are case-sensitive
+      ["IST", false],
+    ] as const)
+      expect(Handoff.safeParse({ ...rest, enabled: false, timezone: zone }).success).toBe(ok);
+    expect(CallLimit.safeParse({ max_seconds: 7200, warn_seconds: 0 }).success).toBe(true);
+    expect(CallLimit.safeParse({ max_seconds: 7201, warn_seconds: 0 }).success).toBe(false);
   });
 
   it("agent-spec.schema.json matches the zod model", () => {

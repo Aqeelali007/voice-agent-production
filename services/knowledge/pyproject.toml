@@ -1,0 +1,29 @@
+[project]
+name = "knowledge"
+version = "0.1.0"
+description = "Reads uploaded business documents: text, OCR, search passages and business facts."
+requires-python = ">=3.13"
+dependencies = [
+    "anthropic>=2.8.0",
+    "openai>=3.49.0",
+    "openpyxl>=3.1.5",
+    "psycopg[binary]>=3.3.8",
+    "pypdf[crypto]>=7.0.1",
+    "python-docx>=1.2.0",
+    "python-dotenv>=1.2.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.4",
+]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

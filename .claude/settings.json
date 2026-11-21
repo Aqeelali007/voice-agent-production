@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"from services.voice.voice.pipeline import build_pipeline; print\\('Pipeline module imported successfully'\\)\")"
+    ]
+  }
+}

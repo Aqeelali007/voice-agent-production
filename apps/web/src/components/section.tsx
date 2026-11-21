@@ -1,6 +1,6 @@
 import { useId } from "react";
 
-/** A titled section of a page or long form; sections are separated by a rule. */
+/** A titled section of a page or long form: a card with a header row, then its content. */
 export function Section({
   title,
   description,
@@ -14,15 +14,15 @@ export function Section({
   return (
     <section
       aria-labelledby={id}
-      className="grid gap-5 border-t pt-8 first:border-t-0 first:pt-0"
+      className="rounded-xl border bg-card text-card-foreground shadow-xs"
     >
-      <div className="grid gap-1">
+      <div className="grid gap-0.5 border-b px-5 py-4">
         <h2 id={id} className="font-semibold">
           {title}
         </h2>
         <p className="text-muted-foreground">{description}</p>
       </div>
-      {children}
+      <div className="grid gap-5 p-5">{children}</div>
     </section>
   );
 }

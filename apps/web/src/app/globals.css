@@ -2,43 +2,61 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-/* Dark mode follows the operating system. */
-@custom-variant dark (@media (prefers-color-scheme: dark));
+/* Dark mode: a .dark class on <html>, set by next-themes (system by default, toggle in the top bar). */
+@custom-variant dark (&:where(.dark, .dark *));
 
 /*
- * Design tokens: the only place colours and radii are defined (SPEC-prototype.md, "Design").
+ * Design tokens: the only place colours and radii are defined.
+ * Monochrome: black primary (white in dark mode), neutral grays, colour only for statuses.
  * Components never use raw values; they use the Tailwind names mapped below
- * (bg-background, text-muted-foreground, bg-primary, rounded-xl, ...).
+ * (bg-background, text-muted-foreground, bg-primary, bg-success-soft, rounded-xl, ...).
  */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
-  --surface: #fafafa; /* page and sidebar */
-  --surface-raised: #ffffff; /* panels, inputs, popovers */
-  --surface-sunken: #f4f4f5; /* hover and selected fills */
-  --text: #18181b;
-  --text-muted: #52525b;
-  --border: #e4e4e7;
-  --accent: #3f6f6a; /* the one brand colour: primary actions, focus rings, links */
+  --surface: #f5f5f5; /* page and sidebar */
+  --surface-raised: #ffffff; /* the main panel, cards, inputs, popovers */
+  --surface-sunken: #f2f2f2; /* hover and selected fills */
+  --text: #0a0a0a;
+  --text-muted: #636363;
+  --border: #e5e5e5;
+  --accent: #0a0a0a; /* primary actions, selected outlines, active tab underline */
   --accent-text: #ffffff; /* text on --accent */
-  --danger: #b42318;
+  /* Focus rings use it at 50% (ring-ring/50): still at least 3:1 against every surface and the accent. */
+  --ring: #0a0a0a;
+  /* Status text stays at least 4.5:1 on its own soft fill over any surface (white, #f5f5f5, #f2f2f2). */
+  --danger: #b42d08;
+  --success: #15703a; /* done, live, qualified */
+  --warning: #9a4a08; /* warning, low */
+  --info: #1d4ed8; /* pending, interested */
+  --chart-1: #262626;
 
-  --radius-control: 6px;
-  --radius-panel: 10px;
+  --radius-control: 8px;
+  --radius-panel: 12px;
+  --banner-height: 2.25rem; /* the announcement bar; 0 once dismissed */
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --surface: #09090b;
-    --surface-raised: #18181b;
-    --surface-sunken: #27272a;
-    --text: #fafafa;
-    --text-muted: #a1a1aa;
-    --border: #27272a;
-    --accent: #7fb3ac;
-    --accent-text: #09090b;
-    --danger: #f97066;
-  }
+:root[data-hide-announcement] {
+  --banner-height: 0px;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --surface: #0a0a0a;
+  --surface-raised: #151515;
+  --surface-sunken: #222222;
+  --text: #fafafa;
+  --text-muted: #a3a3a3;
+  --border: #2a2a2a;
+  --accent: #fafafa;
+  --accent-text: #0a0a0a;
+  --ring: #fafafa;
+  --danger: #f97066;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --info: #93c5fd;
+  --chart-1: #d4d4d4;
 }
 
 /*
@@ -65,18 +83,27 @@
   --color-accent: var(--surface-sunken);
   --color-accent-foreground: var(--text);
   --color-destructive: var(--danger);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  /* Status chip fills: the status colour, faint, on any surface. */
+  --color-success-soft: color-mix(in oklab, var(--success) 12%, transparent);
+  --color-warning-soft: color-mix(in oklab, var(--warning) 14%, transparent);
+  --color-info-soft: color-mix(in oklab, var(--info) 12%, transparent);
+  --color-destructive-soft: color-mix(in oklab, var(--danger) 10%, transparent);
   --color-border: var(--border);
   --color-input: var(--border);
-  --color-ring: var(--accent);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
 
   --color-sidebar: var(--surface);
   --color-sidebar-foreground: var(--text);
   --color-sidebar-primary: var(--accent);
   --color-sidebar-primary-foreground: var(--accent-text);
-  --color-sidebar-accent: var(--surface-sunken);
+  --color-sidebar-accent: color-mix(in oklab, var(--text) 6%, transparent); /* hover; the active item is a white pill (app-nav) */
   --color-sidebar-accent-foreground: var(--text);
   --color-sidebar-border: var(--border);
-  --color-sidebar-ring: var(--accent);
+  --color-sidebar-ring: var(--ring);
 
   /* Controls (buttons, inputs, menu items) use md/lg; panels use xl/2xl. */
   --radius-sm: 4px;
@@ -86,11 +113,59 @@
   --radius-2xl: var(--radius-panel);
 }
 
+/* Outside any layer, so it beats the bar's `flex` utility: a dismissed bar is gone, links and border included. */
+:root[data-hide-announcement] [data-slot="announcement-bar"] {
+  display: none;
+}
+
+/*
+ * Before the window is measured (server render, hydration), a window narrower than 1280px keeps the
+ * sidebar's collapsed width, empty, instead of painting it expanded and then collapsing it (app-shell).
+ */
+@media (min-width: 768px) and (max-width: 1279.98px) {
+  [data-sidebar-pending] {
+    --sidebar-width: calc(var(--sidebar-width-icon) + 1rem) !important;
+  }
+  [data-sidebar-pending] [data-slot="sidebar-inner"] {
+    visibility: hidden;
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
   body {
     @apply bg-background font-sans text-sm text-foreground antialiased;
+  }
+  /* The call-flow canvas (React Flow), themed from the tokens above. */
+  .react-flow {
+    --xy-background-color: var(--surface);
+    --xy-background-pattern-dots-color: var(--border);
+    --xy-edge-stroke: var(--text-muted);
+    --xy-edge-stroke-selected: var(--accent);
+    --xy-connectionline-stroke: var(--accent);
+    --xy-edge-label-background-color: var(--surface-raised);
+    --xy-edge-label-color: var(--text);
+    --xy-handle-background-color: var(--accent);
+    --xy-handle-border-color: var(--surface-raised);
+    --xy-controls-button-background-color: var(--surface-raised);
+    --xy-controls-button-background-color-hover: var(--surface-sunken);
+    --xy-controls-button-color: var(--text);
+    --xy-controls-button-color-hover: var(--text);
+    --xy-controls-button-border-color: var(--border);
+    --xy-attribution-background-color: transparent;
+  }
+  .flow-edge-fallback .react-flow__edge-path,
+  .flow-edge-escalation .react-flow__edge-path {
+    stroke-dasharray: 6 4;
+  }
+  .flow-edge-problem .react-flow__edge-path {
+    stroke: var(--danger);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    html {
+      scroll-behavior: smooth;
+    }
   }
 }

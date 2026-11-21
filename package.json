@@ -1,6 +1,9 @@
 {
   "name": "voice-agent",
   "private": true,
+  "engines": {
+    "node": "^24"
+  },
   "workspaces": [
     "apps/*",
     "packages/*"

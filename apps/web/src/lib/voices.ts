@@ -1,8 +1,8 @@
-import type { VoiceRef } from "@voice/agent-config";
+import type { AgentSpec } from "@voice/agent-config";
 
 /** One voice an agent can use: a Sarvam stock voice, or a Cartesia voice in the library. */
 export type LibraryVoice = {
-  provider: VoiceRef["provider"];
+  provider: AgentSpec["voice"]["provider"];
   voiceId: string;
   label: string;
   /** The heading it's listed under, such as "Sarvam Bulbul v4-flash · Telugu". */

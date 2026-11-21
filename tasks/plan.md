@@ -53,6 +53,7 @@ Implementation choices that follow from them:
 | Pipecat Flows doesn't fit every node type | Medium | Phase 7 compiles node types one at a time with tests; unsupported types are refused at validation, never silently skipped. |
 | Telugu OCR and embedding quality | Medium | Choose in Phase 5 with a small Telugu/English sample set; the founder judges the results. |
 | Extra network hop for tools and knowledge (runtime → control plane) | Latency | Measure in Phase 8; cache per call; move hot paths only if the numbers say so. |
+| A different Node on npm's PATH: npm scripts use any `node_modules/.bin/node` in a parent folder. A Node 27 alpha there made Next 16.4.6 crash on every request (vercel/next.js#101216) | High | Node 24 LTS (`engines`); the dashboard README shows how to check which Node npm scripts run. |
 | OneDrive syncing `node_modules`, `.venv` and Docker volumes | Medium | Postgres data lives in a Docker volume, not the repo; exclude heavy folders from sync or move the repo out of OneDrive. |
 
 ## Open questions (none block Phase 1–3)

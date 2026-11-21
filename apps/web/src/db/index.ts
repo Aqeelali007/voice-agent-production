@@ -1,10 +1,10 @@
-import Database from "better-sqlite3";
-import { drizzle } from "drizzle-orm/better-sqlite3";
+import { drizzle } from "drizzle-orm/node-postgres";
 
-import { DATABASE_FILE } from "./file";
+import * as schema from "./schema";
+import { DATABASE_URL } from "./url";
 
-// shortcut: one local SQLite file and no auth (SPEC-prototype.md); moves to Postgres with tenancy-auth.
-const sqlite = new Database(DATABASE_FILE);
-sqlite.pragma("foreign_keys = ON"); // SQLite leaves foreign keys off unless asked
-
-export const db = drizzle(sqlite);
+/**
+ * Postgres, connected as the `app` role (not a superuser), so row-level security applies to every
+ * query. Tenant data is read and written through `withOrg` (src/server/tenancy.ts).
+ */
+export const db = drizzle(DATABASE_URL, { schema });

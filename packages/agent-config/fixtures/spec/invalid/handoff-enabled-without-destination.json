@@ -1,0 +1,110 @@
+{
+  "spec_version": 2,
+  "agent": {
+    "name": "Clinic front desk",
+    "type": "receptionist",
+    "description": "Answers calls for a small clinic.",
+    "purpose": "Answer questions about timings and services."
+  },
+  "personality": {
+    "tone": "friendly",
+    "style": "brief",
+    "formality": "formal"
+  },
+  "languages": {
+    "primary": "hi-IN",
+    "secondary": [],
+    "auto_detect": false,
+    "allow_switching": false,
+    "keep_english_terms": true
+  },
+  "voice": {
+    "provider": "cartesia",
+    "voice_id": "a0e99841-438c-4a64-b679-ae501e7d6091",
+    "speed": 1.1
+  },
+  "handoff": {
+    "enabled": true,
+    "team": "the front desk",
+    "hours": [
+      {
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri",
+          "sat"
+        ],
+        "opens": "09:00",
+        "closes": "18:00"
+      },
+      {
+        "days": [
+          "fri"
+        ],
+        "opens": "22:00",
+        "closes": "02:00"
+      }
+    ],
+    "timezone": "Asia/Kolkata",
+    "max_wait_secs": 60,
+    "fallback": "callback",
+    "callback_allowed": true
+  },
+  "objectives": [],
+  "workflow": {
+    "nodes": [
+      {
+        "id": "start",
+        "type": "call_start",
+        "name": "Call received"
+      },
+      {
+        "id": "greet",
+        "type": "greeting",
+        "name": "Greeting",
+        "say": "नमस्ते, क्लिनिक से बोल रही हूँ। बताइए?"
+      },
+      {
+        "id": "answer",
+        "type": "llm_response",
+        "name": "Answer"
+      },
+      {
+        "id": "end",
+        "type": "call_ending",
+        "name": "Goodbye"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "start",
+        "target": "greet",
+        "kind": "next"
+      },
+      {
+        "id": "e2",
+        "source": "greet",
+        "target": "answer",
+        "kind": "next"
+      },
+      {
+        "id": "e3",
+        "source": "answer",
+        "target": "end",
+        "kind": "next"
+      }
+    ]
+  },
+  "knowledge_sources": [],
+  "tools": [],
+  "guardrails": [],
+  "escalation_rules": [],
+  "post_call_actions": [],
+  "outcome_schema": {
+    "type": "object"
+  },
+  "test_scenarios": []
+}

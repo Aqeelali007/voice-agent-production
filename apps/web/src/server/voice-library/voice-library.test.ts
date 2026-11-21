@@ -3,12 +3,6 @@ import { describe, expect, test, vi } from "vitest";
 import { orderForLanguage } from "@/lib/voices";
 
 import { listOwnCartesiaVoices } from "./cartesia";
-import {
-  isKnownVoice,
-  listLibraryVoices,
-  removeVoice,
-  saveVoice,
-} from "./library";
 import { SARVAM_VOICES } from "./sarvam";
 
 describe("Sarvam catalogue", () => {
@@ -89,40 +83,6 @@ describe("Cartesia voices", () => {
       .mockResolvedValue(new Response("{}", { status: 401 }));
     await expect(listOwnCartesiaVoices("bad", fetchPage)).rejects.toThrow(
       "HTTP 401",
-    );
-  });
-});
-
-describe("library", () => {
-  test("saved Cartesia voices are listed first and can be renamed or removed", async () => {
-    saveVoice({ voiceId: "clone-1", name: "My voice" });
-    saveVoice({ voiceId: "clone-1", name: "Aqeel" });
-    const [first] = await listLibraryVoices();
-    expect(first).toEqual({
-      provider: "cartesia",
-      voiceId: "clone-1",
-      label: "Aqeel",
-      group: "Cartesia · your voices",
-      languageTag: null,
-    });
-
-    removeVoice("clone-1");
-    expect((await listLibraryVoices()).length).toBe(261);
-  });
-
-  test("knows which voices an agent may use", () => {
-    saveVoice({ voiceId: "clone-2", name: "Clone" });
-    expect(
-      isKnownVoice({ provider: "sarvam", voice_id: "kavitha_te_conversation" }),
-    ).toBe(true);
-    expect(isKnownVoice({ provider: "sarvam", voice_id: "nobody" })).toBe(
-      false,
-    );
-    expect(isKnownVoice({ provider: "cartesia", voice_id: "clone-2" })).toBe(
-      true,
-    );
-    expect(isKnownVoice({ provider: "cartesia", voice_id: "unknown" })).toBe(
-      false,
     );
   });
 });

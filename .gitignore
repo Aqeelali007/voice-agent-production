@@ -22,3 +22,6 @@ dist/
 
 # Generated knowledge graph (graphify)
 graphify-out/
+
+# Uploaded business documents (DATA_DIR)
+data/
