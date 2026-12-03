@@ -1,8 +1,10 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import type { Language } from "@voice/agent-config";
 import { z } from "zod";
 
 import { env } from "@/env";
+import { isUsable } from "@/server/builder/build-agent";
 import {
   ANALYSIS_PROMPT,
   analysisInput,
@@ -11,8 +13,8 @@ import {
   DESIGN_PROMPT,
   DISCOVERY_PROMPT,
   discoveryInput,
-  JUDGE_PROMPT,
-  judgeInput,
+  GENERATE_PROMPT,
+  generateInput,
   PROPOSAL_PROMPT,
   proposalInput,
   SUMMARY_PROMPT,
@@ -23,18 +25,35 @@ import {
   CallSummary,
   Draft,
   DiscoveryTurn,
-  Judgement,
+  GeneratedAgent,
   Proposal,
   type Requirements,
 } from "@/server/builder/schemas";
 
 // The application AI. This file is the only place that talks to a model provider; everything else
-// calls discover(), design(), judgeScenario(), summarizeCall(), analyseCall() and proposeImprovement(). Claude when ANTHROPIC_API_KEY is set; until then Sarvam (the
-// founder's choice for now, 2026-11-11). BUILDER_MODEL overrides the provider's default model.
+// calls generateAgent(), discover(), design(), summarizeCall(), analyseCall() and proposeImprovement().
+// Claude when ANTHROPIC_API_KEY is set; until then Sarvam (the founder's choice for now, 2026-11-11).
+// BUILDER_MODEL overrides the provider's default model.
 
 const CLAUDE_MODEL = "claude-haiku-5-5";
 const SARVAM_MODEL = "glm5.3"; // finished designs with the most room to spare (live check, 2026-11-11)
 const SARVAM_URL = "https://api.sarvam.ai/v2/chat/completions";
+
+// Output limits, which count the model's thinking too. A whole agent needs much more room than a reply.
+// Claude's current models write up to 128K (https://platform.claude.com/docs/en/models/overview). Sarvam
+// takes any limit that fits glm5.3's context of about 1M tokens with the prompt
+// (https://docs.sarvam.ai/api/token-factory/models/glm-5-3); 32000 hasn't been tried live.
+const MAX_TOKENS = 16000;
+const AGENT_MAX_TOKENS = { claude: 64000, sarvam: 32000 };
+/** The longest Claude may stream one agent. Sarvam's limit is shorter, so no generation outlasts this. */
+export const GENERATION_TIMEOUT_MS = 600_000;
+// Sarvam's answer isn't streamed, so nothing arrives until it's done, and Node's fetch gives up after 5
+// minutes without a reply (undici's headersTimeout). Just under that, so the error can say what happened.
+// shortcut: an answer that takes longer fails; stream Sarvam too if that happens.
+const SARVAM_TIMEOUT_MS = 295_000;
+
+export const NOT_SET_UP =
+  "The builder isn't set up: add SARVAM_API_KEY (or ANTHROPIC_API_KEY) to the repo's .env.";
 
 /** A failure to show the user as is: no stack traces, no provider internals. */
 export class BuilderError extends Error {}
@@ -68,28 +87,39 @@ export function discover(
   return complete(DISCOVERY_PROMPT, messages, DiscoveryTurn, "low");
 }
 
-/** A complete agent draft from the requirements and facts; `problems` asks for a corrected one. */
-export function design(
-  requirements: Requirements,
-  problems: string[] = [],
-  facts: BusinessFact[] = [],
-) {
+/** A complete agent draft from the requirements and facts, in exactly one request. */
+export function design(requirements: Requirements, facts: BusinessFact[] = []) {
   return complete(
     DESIGN_PROMPT,
-    [{ role: "user", content: designInput(requirements, problems, facts) }],
+    [{ role: "user", content: designInput(requirements, facts) }],
     Draft,
     "medium",
+    true,
   );
 }
 
-/** A scenario test's call, judged against what the scenario expects (src/server/scenarios/). */
-export function judgeScenario(...input: Parameters<typeof judgeInput>) {
-  return complete(
-    JUDGE_PROMPT,
-    [{ role: "user", content: judgeInput(...input) }],
-    Judgement,
-    "low",
+/**
+ * A new agent's questions, flow and prompt content (buildAgent makes the agent), in exactly one request.
+ * `language` is the owner's choice, or null for "not sure yet". A response that can't become an agent
+ * with any answers is a BuilderError.
+ */
+export async function generateAgent(
+  description: string,
+  language: Language | null,
+  facts: BusinessFact[] = [],
+): Promise<GeneratedAgent> {
+  const response = await complete(
+    GENERATE_PROMPT,
+    [{ role: "user", content: generateInput(description, language, facts) }],
+    GeneratedAgent,
+    "medium",
+    true,
   );
+  if (!isUsable(response)) {
+    console.error("the generated agent has no steps or no purpose");
+    throw notUsable();
+  }
+  return response;
 }
 
 /** A finished call's summary, as its agent's design asks (src/server/calls/). */
@@ -122,20 +152,19 @@ export function proposeImprovement(...input: Parameters<typeof proposalInput>) {
   );
 }
 
+/** `agent`: a whole agent in one request: a longer answer, and never sent again by itself. */
 async function complete<T extends z.ZodType>(
   system: string,
   messages: Turn[],
   schema: T,
   effort: Effort,
+  agent = false,
 ): Promise<z.infer<T>> {
   const which = provider();
-  if (!which)
-    throw new BuilderError(
-      "The builder isn't set up: add SARVAM_API_KEY (or ANTHROPIC_API_KEY) to the repo's .env.",
-    );
+  if (!which) throw new BuilderError(NOT_SET_UP);
   return which === "claude"
-    ? claude(system, messages, schema, effort)
-    : sarvam(system, messages, schema);
+    ? claude(system, messages, schema, effort, agent)
+    : sarvam(system, messages, schema, agent);
 }
 
 async function claude<T extends z.ZodType>(
@@ -143,31 +172,42 @@ async function claude<T extends z.ZodType>(
   messages: Turn[],
   schema: T,
   effort: Effort,
+  agent: boolean,
 ): Promise<z.infer<T>> {
   const client = new Anthropic({ apiKey: env("ANTHROPIC_API_KEY") }); // retries 429/5xx/connection errors twice by default
+  // The schema without the SDK's parser, which throws on a cut-off or refused answer before stop_reason
+  // can be checked.
+  const { type, schema: format } = zodOutputFormat(schema);
+  const request = {
+    model: env("BUILDER_MODEL") ?? CLAUDE_MODEL,
+    cache_control: { type: "ephemeral" as const }, // the fixed system prompt is cached between requests
+    system,
+    messages,
+    output_config: { effort, format: { type, schema: format } },
+  };
 
   let response;
   try {
-    response = await client.messages.parse({
-      model: env("BUILDER_MODEL") ?? CLAUDE_MODEL,
-      max_tokens: 16000,
-      cache_control: { type: "ephemeral" }, // the fixed system prompt is cached between requests
-      system,
-      messages,
-      output_config: { effort, format: zodOutputFormat(schema) },
-    });
+    response = agent
+      ? await client.messages
+          .stream(
+            { ...request, max_tokens: AGENT_MAX_TOKENS.claude },
+            {
+              maxRetries: 0,
+              signal: AbortSignal.timeout(GENERATION_TIMEOUT_MS),
+            },
+          )
+          .finalMessage()
+      : await client.messages.create({ ...request, max_tokens: MAX_TOKENS });
   } catch (error) {
     throw toBuilderError(error);
   }
-  if (response.stop_reason === "refusal")
-    throw new BuilderError(
-      "The builder can't help with that request. Try describing it differently.",
-    );
-  if (response.stop_reason === "max_tokens" || !response.parsed_output)
-    throw new BuilderError(
-      "The builder's answer was cut off. Please try again.",
-    );
-  return response.parsed_output;
+  if (response.stop_reason === "refusal") throw refused();
+  if (response.stop_reason === "max_tokens") throw cutOff();
+  return parseAnswer(
+    schema,
+    response.content.find((block) => block.type === "text")?.text,
+  );
 }
 
 /** Sarvam's OpenAI-style chat API, with the answer held to the schema (strict JSON Schema). */
@@ -175,10 +215,12 @@ async function sarvam<T extends z.ZodType>(
   system: string,
   messages: Turn[],
   schema: T,
+  agent: boolean,
 ): Promise<z.infer<T>> {
   const key = env("SARVAM_API_KEY")!;
   const jsonSchema = { ...z.toJSONSchema(schema), $schema: undefined }; // JSON.stringify drops it
   let response: Response;
+  let answer: string;
   try {
     response = await fetch(SARVAM_URL, {
       method: "POST",
@@ -188,7 +230,7 @@ async function sarvam<T extends z.ZodType>(
       },
       body: JSON.stringify({
         model: env("BUILDER_MODEL") ?? SARVAM_MODEL,
-        max_tokens: 16000,
+        max_tokens: agent ? AGENT_MAX_TOKENS.sarvam : MAX_TOKENS,
         // Sarvam takes low, high or max; above low, its models spent the whole budget thinking.
         reasoning_effort: "low",
         messages: [{ role: "system", content: system }, ...messages],
@@ -197,15 +239,17 @@ async function sarvam<T extends z.ZodType>(
           json_schema: { name: "answer", schema: jsonSchema, strict: true },
         },
       }),
-      signal: AbortSignal.timeout(300_000),
+      signal: AbortSignal.timeout(SARVAM_TIMEOUT_MS),
     });
-  } catch {
+    answer = await response.text();
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError")
+      throw tookTooLong();
     throw new BuilderError(
       "Couldn't reach the builder. Check the internet connection and try again.",
     );
   }
   if (!response.ok) {
-    const detail = await response.text();
     if (response.status === 401 || response.status === 403)
       throw new BuilderError(
         "The builder's API key was rejected. Check SARVAM_API_KEY.",
@@ -221,30 +265,36 @@ async function sarvam<T extends z.ZodType>(
     console.error(
       "builder request failed",
       response.status,
-      detail.slice(0, 500),
+      answer.slice(0, 500),
     );
     throw new BuilderError("The builder ran into a problem. Please try again.");
   }
-  const body = (await response.json()) as {
-    choices?: {
-      finish_reason?: string;
-      message?: { content?: string | null };
-    }[];
-  };
-  const choice = body.choices?.[0];
-  if (choice?.finish_reason === "length")
-    throw new BuilderError(
-      "The builder's answer was cut off. Please try again.",
-    );
-  const parsed = schema.safeParse(parseJson(choice?.message?.content));
+  const body = parseJson(answer) as
+    | {
+        choices?: {
+          finish_reason?: string;
+          message?: { content?: string | null; refusal?: string | null };
+        }[];
+      }
+    | undefined;
+  const choice = body?.choices?.[0];
+  if (choice?.finish_reason === "content_filter" || choice?.message?.refusal)
+    throw refused();
+  if (choice?.finish_reason === "length") throw cutOff();
+  return parseAnswer(schema, choice?.message?.content);
+}
+
+function parseAnswer<T extends z.ZodType>(
+  schema: T,
+  text: string | null | undefined,
+): z.infer<T> {
+  const parsed = schema.safeParse(parseJson(text));
   if (!parsed.success) {
     console.error(
       "builder answer didn't match the schema",
       parsed.error.message,
     );
-    throw new BuilderError(
-      "The builder's answer wasn't usable. Please try again.",
-    );
+    throw notUsable();
   }
   return parsed.data;
 }
@@ -257,7 +307,19 @@ function parseJson(text: string | null | undefined): unknown {
   }
 }
 
+const refused = () =>
+  new BuilderError(
+    "The builder can't help with that request. Try describing it differently.",
+  );
+const cutOff = () =>
+  new BuilderError("The builder's answer was cut off. Please try again.");
+const notUsable = () =>
+  new BuilderError("The builder's answer wasn't usable. Please try again.");
+const tookTooLong = () =>
+  new BuilderError("The builder took too long. Please try again.");
+
 function toBuilderError(error: unknown) {
+  if (error instanceof Anthropic.APIUserAbortError) return tookTooLong();
   if (
     error instanceof Anthropic.AuthenticationError ||
     error instanceof Anthropic.PermissionDeniedError

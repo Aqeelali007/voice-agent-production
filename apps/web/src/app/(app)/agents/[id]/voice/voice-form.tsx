@@ -31,16 +31,53 @@ import {
   settingsToSave,
   switchVoice,
   type Voice,
+  type VoiceSettings,
 } from "@/lib/voice-settings";
 import { groupVoices, type LibraryVoice, orderForLanguage } from "@/lib/voices";
 
 type Languages = AgentSpec["languages"];
 type Pronunciation = Speech["pronunciations"][number];
 
-const MOST_PRONUNCIATIONS = 50;
+export const MOST_PRONUNCIATIONS = 50;
+
+export const normalizePronunciations = (rows: Pronunciation[]) =>
+  rows.filter((row) => row.word.trim() || row.say_as.trim());
+
+export const previewKey = (voice: Voice, language: string) =>
+  JSON.stringify([
+    voice.voice_id,
+    voice.speed,
+    voice.pitch,
+    voice.expressiveness,
+    language,
+  ]);
+
+export const normalizeLanguages = (
+  current: Languages,
+  change: Partial<Languages>,
+): Languages => {
+  const next = { ...current, ...change };
+  return {
+    ...next,
+    secondary: next.secondary.filter((language) => language !== next.primary),
+  };
+};
+
+export const callSettingsProblem = (
+  part: "voice" | "calls",
+  callLimit: CallLimit | null,
+  handoff: Handoff,
+) =>
+  part === "calls" &&
+  [
+    ...(callLimit ? [callLimit.max_seconds, callLimit.warn_seconds] : []),
+    handoff.max_wait_secs,
+  ].some(Number.isNaN)
+    ? "Not saved: fill in the call length and waiting times."
+    : undefined;
 
 /** What's missing from a half-written pronunciation, in the user's words. */
-const pronunciationProblem = ({ word, say_as }: Pronunciation) =>
+export const pronunciationProblem = ({ word, say_as }: Pronunciation) =>
   !word.trim() && say_as.trim()
     ? "Write the word as it's written."
     : word.trim() && !say_as.trim()
@@ -70,23 +107,25 @@ export function VoiceForm({
   voices?: LibraryVoice[]; // the Voice tab's library; the Settings tab doesn't show it
   timeZones: readonly string[];
 }) {
-  const [languages, setLanguages] = useState(saved.languages);
-  const [voice, setVoice] = useState(saved.voice);
-  const [speech, setSpeech] = useState(saved.speech ?? DEFAULT_SPEECH);
-  const [callLimit, setCallLimit] = useState(saved.callLimit ?? null);
-  const [handoff, setHandoff] = useState(saved.handoff ?? DEFAULT_HANDOFF);
+  // What this page loaded or last saved: only what differs from it is sent (see settingsToSave).
+  const [loaded, setLoaded] = useState<VoiceSettings>(() => ({
+    languages: saved.languages,
+    voice: saved.voice,
+    speech: saved.speech ?? DEFAULT_SPEECH,
+    callLimit: saved.callLimit ?? null,
+    handoff: saved.handoff ?? DEFAULT_HANDOFF,
+  }));
+  const [languages, setLanguages] = useState(loaded.languages);
+  const [voice, setVoice] = useState(loaded.voice);
+  const [speech, setSpeech] = useState(loaded.speech);
+  const [callLimit, setCallLimit] = useState(loaded.callLimit);
+  const [handoff, setHandoff] = useState(loaded.handoff);
   const [message, setMessage] = useState<{ text: string; error?: boolean }>();
   const [saving, startSaving] = useTransition();
   const can = capabilities(voice);
 
   const changeLanguages = (change: Partial<Languages>) => {
-    setLanguages((current) => {
-      const next = { ...current, ...change };
-      return {
-        ...next,
-        secondary: next.secondary.filter((l) => l !== next.primary),
-      };
-    });
+    setLanguages((current) => normalizeLanguages(current, change));
     setMessage(undefined);
   };
   const changeVoice = (next: Voice) => {
@@ -98,18 +137,13 @@ export function VoiceForm({
     setSpeech((current) => ({ ...current, ...change }));
     setMessage(undefined);
   };
-  const changeBackchannel = (change: Partial<Speech["backchannel"]>) =>
-    changeSpeech({ backchannel: { ...speech.backchannel, ...change } });
 
   const save = () => {
     // Each tab checks and saves only its own settings.
-    const numbers = [
-      ...(callLimit ? [callLimit.max_seconds, callLimit.warn_seconds] : []),
-      handoff.max_wait_secs,
-    ];
-    if (part === "calls" && numbers.some(Number.isNaN)) {
+    const callProblem = callSettingsProblem(part, callLimit, handoff);
+    if (callProblem) {
       setMessage({
-        text: "Not saved: fill in the call length and waiting times.",
+        text: callProblem,
         error: true,
       });
       return;
@@ -122,21 +156,19 @@ export function VoiceForm({
       });
       return;
     }
-    // The Settings tab never edits the voice: it sends the page's copy, fresh after any save (state kept
-    // since the tab first opened could be older than a save on the Voice tab).
-    const current =
-      part === "voice"
-        ? { languages, voice, speech }
-        : {
-            languages: saved.languages,
-            voice: saved.voice,
-            speech: saved.speech ?? DEFAULT_SPEECH,
-          };
+    const current = { languages, voice, speech, callLimit, handoff };
     startSaving(async () => {
       const outcome = await saveVoiceAction(
         agentId,
-        settingsToSave(part, { ...current, callLimit, handoff }),
+        settingsToSave(part, current, loaded),
       );
+      if (!outcome.error) setLoaded(current);
+      if (!outcome.error && part === "voice") {
+        setSpeech((current) => ({
+          ...current,
+          pronunciations: normalizePronunciations(current.pronunciations),
+        }));
+      }
       setMessage(
         outcome.error
           ? { text: outcome.error, error: true }
@@ -150,14 +182,21 @@ export function VoiceForm({
   };
 
   const saveBar = (
-    <div className="flex flex-wrap items-center gap-3 border-t pt-6 lg:col-span-2">
+    <div
+      className="flex w-full min-w-0 flex-wrap items-center gap-3 border-t pt-6"
+      aria-label="Save voice settings"
+    >
       <Button onClick={save} disabled={saving}>
         {saving ? "Saving…" : "Save"}
       </Button>
       <p
         role="status"
+        aria-live="polite"
+        aria-atomic="true"
         className={
-          message?.error ? "text-destructive" : "text-muted-foreground"
+          message?.error
+            ? "min-w-0 flex-1 break-words text-destructive"
+            : "min-w-0 flex-1 break-words text-muted-foreground"
         }
       >
         {message?.text}
@@ -167,7 +206,7 @@ export function VoiceForm({
 
   if (part === "calls")
     return (
-      <div className="flex max-w-2xl flex-col gap-8">
+      <div className="grid w-full max-w-2xl grid-cols-1 gap-8 min-w-0 pb-16">
         <CallLimitSection
           limit={callLimit}
           onChange={(limit) => {
@@ -188,8 +227,8 @@ export function VoiceForm({
     );
 
   return (
-    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
-      <div className="flex min-w-0 flex-col gap-4">
+    <div className="grid w-full max-w-5xl grid-cols-1 items-start gap-5 min-w-0 pb-16 xl:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+      <div className="grid min-w-0 grid-cols-1 gap-5">
         <Section
           title="Languages"
           description="What the agent speaks with callers."
@@ -204,12 +243,17 @@ export function VoiceForm({
               />
             )}
           </FormField>
-          <fieldset className="grid gap-2">
+          <fieldset className="grid min-w-0 gap-2">
             <legend className="mb-2 font-medium">Other languages</legend>
             {LANGUAGES.filter((l) => l !== languages.primary).map(
               (language) => (
-                <label key={language} className="flex items-center gap-2">
+                <label
+                  key={language}
+                  htmlFor={`secondary-${language}`}
+                  className="flex min-w-0 flex-wrap items-center gap-2"
+                >
                   <input
+                    id={`secondary-${language}`}
                     type="checkbox"
                     className="accent-primary"
                     checked={languages.secondary.includes(language)}
@@ -251,50 +295,8 @@ export function VoiceForm({
         </Section>
         <Section
           title="Speech delivery"
-          description="How the agent sounds while the caller talks, and how it says things."
+          description="How the agent addresses callers."
         >
-          <Choice
-            id="backchannel"
-            checked={speech.backchannel.enabled}
-            onChange={(enabled) => changeBackchannel({ enabled })}
-            label="Listening sounds"
-            description="Short sounds like “mm-hmm” while the caller is speaking for a while."
-          />
-          {speech.backchannel.enabled && (
-            <div className="grid gap-5 pl-6">
-              <Slider
-                id="min-speech"
-                label="After the caller has spoken for"
-                range={[2, 10]}
-                step={0.5}
-                value={speech.backchannel.min_speech_secs}
-                format={(v) => `${v} s`}
-                onChange={(min_speech_secs) =>
-                  changeBackchannel({ min_speech_secs })
-                }
-              />
-              <Slider
-                id="cooldown"
-                label="At most once every"
-                range={[4, 60]}
-                step={1}
-                value={speech.backchannel.cooldown_secs}
-                format={(v) => `${v} s`}
-                onChange={(cooldown_secs) =>
-                  changeBackchannel({ cooldown_secs })
-                }
-              />
-            </div>
-          )}
-          <Choice
-            id="match-pace"
-            checked={speech.match_caller_pace}
-            onChange={(match_caller_pace) =>
-              changeSpeech({ match_caller_pace })
-            }
-            label="Match the caller's pace"
-            description="Speaks up to 10% faster or slower, with the caller."
-          />
           <FormField
             id="honorific"
             label="How to address callers"
@@ -310,6 +312,11 @@ export function VoiceForm({
               />
             )}
           </FormField>
+        </Section>
+        <Section
+          title="Pronunciations"
+          description="Correct words the voice gets wrong, and show how they should sound."
+        >
           <Pronunciations
             rows={speech.pronunciations}
             onChange={(pronunciations) => changeSpeech({ pronunciations })}
@@ -374,7 +381,11 @@ export function VoiceForm({
           />
         )}
         {voice.provider === "sarvam" ? (
-          <Sample voice={voice} language={languages.primary} />
+          <Sample
+            key={previewKey(voice, languages.primary)}
+            voice={voice}
+            language={languages.primary}
+          />
         ) : (
           <p className="text-muted-foreground">
             Samples are made with Sarvam voices only. Hear your own voice in a
@@ -451,7 +462,7 @@ function Pronunciations({
 
   return (
     <fieldset
-      className="grid gap-3"
+      className="grid min-w-0 gap-3"
       aria-describedby="pronunciations-description"
     >
       <legend className="mb-1 font-medium">Pronunciations</legend>
@@ -469,7 +480,7 @@ function Pronunciations({
                 : {};
             return (
               <li key={i} className="grid gap-1">
-                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2">
+                <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
                   <label htmlFor={`${id}-word`} className="sr-only">
                     Written as, pronunciation {i + 1}
                   </label>
@@ -594,7 +605,7 @@ function VoiceLibrary({
         onChange={(e) => setQuery(e.target.value)}
       />
       {!known && (
-        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
           {card(value.voice_id, value.voice_id, "Not in the voice library")}
         </div>
       )}
@@ -602,9 +613,9 @@ function VoiceLibrary({
         <p className="text-muted-foreground">No voice matches “{query}”.</p>
       )}
       {groupVoices(shown).map(([group, items]) => (
-        <div key={group} className="grid gap-2">
+        <div key={group} className="grid min-w-0 gap-2">
           <h3 className="text-xs font-medium text-muted-foreground">{group}</h3>
-          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
             {items.map((v) =>
               card(
                 v.voiceId,
@@ -624,11 +635,12 @@ function Sample({ voice, language }: { voice: Voice; language: string }) {
   const [audio, setAudio] = useState<string>();
   const [status, setStatus] = useState<string>();
   const [loading, startLoading] = useTransition();
+  const audioRef = useRef<string | undefined>(undefined);
   useEffect(
     () => () => {
-      if (audio) URL.revokeObjectURL(audio);
+      if (audioRef.current) URL.revokeObjectURL(audioRef.current);
     },
-    [audio],
+    [],
   );
 
   const play = () =>
@@ -647,7 +659,10 @@ function Sample({ voice, language }: { voice: Voice; language: string }) {
         );
         return;
       }
-      setAudio(URL.createObjectURL(await response.blob()));
+      if (audioRef.current) URL.revokeObjectURL(audioRef.current);
+      const next = URL.createObjectURL(await response.blob());
+      audioRef.current = next;
+      setAudio(next);
     });
 
   return (

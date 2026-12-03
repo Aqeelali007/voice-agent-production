@@ -1,5 +1,5 @@
 import type { Tool } from "@voice/agent-config";
-import { asc, eq, getTableColumns, sql } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -9,6 +9,8 @@ import {
   integrations,
 } from "@/db/schema";
 import { audit } from "@/server/agents/agents";
+import type { Confirmation } from "@/server/integrations/confirmation";
+import { executeCoordinatedTool } from "@/server/integrations/execute";
 import { callEndpoint, type EndpointResult } from "@/server/integrations/http";
 import {
   CREDENTIALS_HELP,
@@ -17,6 +19,7 @@ import {
   sealSecret,
 } from "@/server/integrations/secrets";
 import { type OrgScope, withOrg } from "@/server/tenancy";
+import type { Session } from "@/server/runtime/session";
 
 // A workspace's integrations: API endpoints its agents' tools call, always inside its own organization
 // (withOrg + row-level security). Secrets are decrypted only to make a call, and never returned.
@@ -70,14 +73,14 @@ export async function saveIntegration(
   if (!parsed.success)
     return { error: parsed.error.issues[0]?.message ?? "Check the fields." };
   const { secret, ...fields } = parsed.data;
+  const existing = id ? await getIntegration(scope, id) : undefined;
+  if (id && !existing) return { error: "This integration doesn't exist." };
+  if (id && existing?.provider !== "custom_api")
+    return { error: "This connection is managed by its provider setup." };
   const newSecret =
     fields.auth === "none" ? undefined : secret?.trim() || undefined;
   if (newSecret && !credentialsConfigured()) return { error: CREDENTIALS_HELP };
-  if (
-    fields.auth !== "none" &&
-    !newSecret &&
-    !(id && (await getIntegration(scope, id))?.hasSecret)
-  )
+  if (fields.auth !== "none" && !newSecret && !(id && existing?.hasSecret))
     return { error: "Paste the token or key it signs in with." };
 
   return withOrg(scope.organizationId, async (tx) => {
@@ -108,6 +111,9 @@ export async function saveIntegration(
     else if (newSecret) {
       const sealed = {
         secret: sealSecret(newSecret, row.id),
+        credentialKind: "custom_api_secret" as const,
+        credentialState: "ready" as const,
+        expiresAt: null,
         updatedAt: new Date(),
       };
       await tx
@@ -138,7 +144,9 @@ export async function deleteIntegration(scope: OrgScope, id: string) {
   return withOrg(scope.organizationId, async (tx) => {
     const [row] = await tx
       .delete(integrations)
-      .where(eq(integrations.id, id))
+      .where(
+        and(eq(integrations.id, id), eq(integrations.provider, "custom_api")),
+      )
       .returning({ name: integrations.name });
     if (row)
       await audit(
@@ -168,10 +176,25 @@ export async function runIntegration(
       .select()
       .from(integrationCredentials)
       .where(eq(integrationCredentials.integrationId, id));
-    return row && { row, sealed: credential?.secret };
+    return (
+      row && {
+        row,
+        sealed:
+          credential?.credentialKind === "custom_api_secret" &&
+          credential.credentialState === "ready"
+            ? credential.secret
+            : undefined,
+      }
+    );
   });
   if (!found)
     return { ok: false, ms: 0, error: "This integration doesn't exist." };
+  if (found.row.provider !== "custom_api")
+    return {
+      ok: false,
+      ms: 0,
+      error: "This connection is managed by its provider integration.",
+    };
 
   const { row, sealed } = found;
   const headers: Record<string, string> = {};
@@ -217,6 +240,9 @@ export async function executeTool(
   scope: OrgScope,
   tool: Tool,
   input: Record<string, unknown>,
+  session?: Session,
+  attemptKey?: string,
+  confirmation?: Confirmation,
 ): Promise<EndpointResult> {
   if (!tool.integration_id)
     return {
@@ -225,6 +251,17 @@ export async function executeTool(
       error: `"${tool.name}" isn't connected to an integration.`,
     };
   const problem = inputProblem(tool.input_schema, input);
+  if (session)
+    return executeCoordinatedTool(
+      scope,
+      session,
+      tool,
+      input,
+      runIntegration,
+      problem,
+      attemptKey,
+      confirmation,
+    );
   if (problem) return { ok: false, ms: 0, error: problem };
   return runIntegration(scope, tool.integration_id, input);
 }

@@ -79,12 +79,34 @@ export const WorkflowEdge = z.strictObject({
   condition: text.optional(),
 });
 
+export const INTEGRATION_ACTION_IDS = [
+  "execute",
+  "check_availability",
+  "find_free_slots",
+  "create_event",
+  "list_events",
+  "reschedule_event",
+  "cancel_event",
+  "append_lead",
+  "update_lead",
+  "create_lead",
+  "send_template",
+] as const;
+
 export const Tool = z.strictObject({
   id: key,
   name: text,
   description: text,
   input_schema: ObjectSchema,
   integration_id: z.uuid().nullable(), // null until the user connects an integration
+  action_id: z.enum(INTEGRATION_ACTION_IDS).optional(),
+  connection_required: z.boolean().optional(),
+  trigger_guidance: text.optional(),
+  confirmation_mode: z.enum(["none", "caller_confirmation", "configured"]).optional(),
+  idempotency_mode: z
+    .enum(["safe_read", "application_key", "method_dependent"])
+    .optional(),
+  risk: z.enum(["low", "medium", "high"]).optional(),
 });
 
 /** How the agent delivers speech; optional in a spec, and DEFAULT_SPEECH applies when it's absent. */
@@ -186,6 +208,9 @@ export const AgentSpec = z.strictObject({
     style: text,
     formality: z.enum(["casual", "neutral", "formal"]),
   }),
+  // What the agent is told, word for word, in place of the role built from `agent`, `personality` and
+  // `objectives`; no default: stored specs are hashed, so parsing must not add keys.
+  prompt: text.max(12_000).optional(),
   languages: z
     .strictObject({
       primary: Language,

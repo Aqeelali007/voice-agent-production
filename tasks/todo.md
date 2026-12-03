@@ -426,9 +426,32 @@ Built before Phase 5 (2026-11-11): Phase 5 waits on the founder's choice of pars
     - **Shortcuts:**
       - Agents nobody is looking at aren't checked; background monitoring and alerts come with 10.3.
       - `DEGRADED` doesn't turn into `FAILED` by itself.
-- [ ] **9.3 Telephony adapter** (ask: Exotel or Plivo)
+- [ ] **9.3 Telephony adapter** (provider: **Vobiz**, one account per workspace; founder's choice)
   - Acceptance: a phone transport feeds the same orchestration; a phone deployment uses the same version and voice.
   - Size: L
+  - Status (2026-11-22): built and tested with a simulated Vobiz (stages T1–T3); not yet tried on a real Vobiz account.
+    - T1 (dashboard): Settings > Phone line (the workspace's Vobiz account, token sealed; its numbers), the agent's
+      number on its Answer calls tab, incoming calls answered with a `<Stream>` to the runtime (signed callbacks,
+      phone session tokens), migrations 0020/0021.
+    - T2 (runtime): `/vobiz/ws` with Vobiz's stream protocol as a Pipecat serializer, the same `CallRun` as a browser
+      call, transfer through the dashboard (contract C3).
+    - T3: outbound calls ("Call a number": owners/admins, consent, 20/hour/person, signed answer address), human
+      transfer end to end (Dial to the spec's hand-off number; "answered" only on Vobiz's answer event; a failed Dial
+      returns the caller to the agent on a new stream with `resume: "transfer_failed"`), the runtime's hang-up
+      safeguard (contract C4), `channel` in the start report, and `infra/postgres/route-phone-number.sql`.
+    - Tests: simulated Vobiz REST (fetch mocks) and signed callbacks in apps/web; a fake Vobiz socket and dashboard in
+      services/voice. No real Vobiz or paid API was called.
+    - Security review (2026-11-23): fixes in place (session tokens bound to live calls and kept out of logs,
+      owners/admins only for an agent with a number, callback nonce replay protection, number ownership checked
+      with Vobiz, transfers that resume instead of hanging up); migration 0022. See SPEC-platform.md, "Phone line
+      security" and "Unverified against real Vobiz".
+    - **Not verified against real Vobiz:** that callbacks are signed for these URLs (Vobiz signs only when the URL has
+      auth configured, and coverage "varies by callback type") and that our query string reaches us unchanged; that a
+      REST transfer closes our stream at once (the docs say the flow is interrupted, not what the stream does); the
+      Dial's callbackUrl/action field names and values (`DialAction`, `DialStatus`) on a live call; that Vobiz opens
+      a new stream from the transfer-result XML on the same call; L16 byte order; the audio itself; latency.
+    - Still open: the runtime's `/deployments` and the drain (below); after a failed transfer the agent starts again
+      at the step after the greeting and doesn't remember the earlier conversation (its record is kept whole).
   - From 9.2:
     - Going online attaches the phone number (`agent_deployments`: agent, version, channel, endpoint, last health).
     - Calls get a session token for the version in use only while the agent is `ONLINE`/`DEGRADED`.

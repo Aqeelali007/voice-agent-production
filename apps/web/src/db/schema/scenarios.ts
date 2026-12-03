@@ -12,9 +12,8 @@ import { agents, agentVersions } from "./agents";
 import { users } from "./auth";
 import { organizationId, orgIsolation } from "./org-scope";
 
-// Scenario tests: every test scenario of an agent version, played as a text call by the voice runtime and
-// judged (src/server/scenarios/). A run keeps each scenario's call events and verdict; a critical failure
-// blocks review.
+// Scenario test runs, from a feature since removed: nothing reads or writes this table any more. Kept, with its
+// migrations (0011, 0012), so the database and the Drizzle snapshots don't drift; dropping it needs a migration.
 
 export type Verdict = "pass" | "fail" | "critical" | "error";
 export type ScenarioResult = {

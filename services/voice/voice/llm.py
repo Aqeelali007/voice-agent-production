@@ -6,10 +6,13 @@ Sarvam's API usually turns it into a proper tool call, but sometimes passes it o
 what's spoken and shown, and runs the call it names the way Pipecat runs any other.
 """
 
+import asyncio
+import copy
 import inspect
 import json
 import re
 import uuid
+from collections.abc import Callable
 
 from loguru import logger
 from pipecat.frames.frames import FunctionCallFromLLM
@@ -40,6 +43,15 @@ class GemmaLLMService(SarvamLLMService):
 
     _held = ""  # streamed text that is, or may be the start of, a call written as text
     _calls: list[tuple[str, dict]] = []
+    _said = False  # this reply put words to the caller
+    _ran = 0  # function calls this reply ran
+    # Set by the call: takes why the reply failed, records it, returns the line to say (never silence).
+    on_failure: Callable[[str], str | None] | None = None
+
+    @property
+    def spoke(self) -> bool:
+        """The reply under way has put words to the caller."""
+        return self._said
 
     async def get_chat_completions(self, context):
         chunks = await super().get_chat_completions(context)
@@ -48,16 +60,26 @@ class GemmaLLMService(SarvamLLMService):
             marked = False
             try:
                 async for chunk in chunks:
-                    if not marked:
-                        choices = getattr(chunk, "choices", None) or []
-                        delta = getattr(choices[0], "delta", None) if choices else None
-                        if delta and (
-                            getattr(delta, "content", None)
-                            or getattr(delta, "tool_calls", None)
-                        ):
-                            marked = True
-                            await self.push_frame(LLMProviderOutputFrame())
-                    yield chunk
+                    choices = getattr(chunk, "choices", None) or []
+                    delta = getattr(choices[0], "delta", None) if choices else None
+                    if (
+                        not marked
+                        and delta
+                        and (getattr(delta, "content", None) or getattr(delta, "tool_calls", None))
+                    ):
+                        marked = True
+                        await self.push_frame(LLMProviderOutputFrame())
+                    calls = getattr(delta, "tool_calls", None) or []
+                    if len(calls) > 1:
+                        # With tool_choice "required", Sarvam sends a call's name and the first bit of its
+                        # arguments in one delta; Pipecat reads only the first, so the call arrived as invalid
+                        # JSON and never ran (2026-12-02). One call per chunk, in order.
+                        for call in calls:
+                            part = copy.deepcopy(chunk)
+                            part.choices[0].delta.tool_calls = [call]
+                            yield part
+                    else:
+                        yield chunk
             finally:
                 close = getattr(chunks, "aclose", None) or getattr(chunks, "close", None)
                 if close:
@@ -68,12 +90,20 @@ class GemmaLLMService(SarvamLLMService):
         return mark_first_provider_output()
 
     async def _process_context(self, context):
-        self._held, self._calls = "", []
-        await super()._process_context(context)
+        self._held, self._calls, self._said, self._ran = "", [], False, 0
+        failure = None
+        try:
+            await super()._process_context(context)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # Pipecat would only log it: the caller would hear nothing
+            status = getattr(error, "status_code", None)
+            failure = f"The model failed ({type(error).__name__}{f' {status}' if status else ''})."
+            logger.error(f"{self}: {failure}")
         if self._held.startswith(START):
             logger.warning(f"{self}: dropped an unfinished text function call")
         elif self._held:
-            await super()._push_llm_text(self._held)  # held back only in case it began a call
+            await self._say(self._held)  # held back only in case it began a call
         self._held = ""
         if self._calls:
             registered = [call for call in self._calls if call[0] in self._functions]
@@ -94,6 +124,18 @@ class GemmaLLMService(SarvamLLMService):
                     for name, arguments in self._calls
                 ]
             )
+        if not failure and not (self._said or self._ran):
+            failure = "The model gave no reply."
+        if failure and self.on_failure and (line := self.on_failure(failure)):
+            await self._say(line)
+
+    async def run_function_calls(self, function_calls):
+        self._ran += len(function_calls)
+        await super().run_function_calls(function_calls)
+
+    async def _say(self, text: str):
+        self._said = self._said or bool(text.strip())
+        await super()._push_llm_text(text)
 
     async def _push_llm_text(self, text: str):
         self._held += text
@@ -103,11 +145,11 @@ class GemmaLLMService(SarvamLLMService):
                 # Keep back a tail that could still grow into START; push the rest.
                 keep = next((n for n in range(len(START) - 1, 0, -1) if self._held.endswith(START[:n])), 0)
                 if len(self._held) > keep:
-                    await super()._push_llm_text(self._held[: len(self._held) - keep])
+                    await self._say(self._held[: len(self._held) - keep])
                     self._held = self._held[len(self._held) - keep :]
                 return
             if start:
-                await super()._push_llm_text(self._held[:start])
+                await self._say(self._held[:start])
                 self._held = self._held[start:]
             end = self._held.find(END)
             if end < 0:

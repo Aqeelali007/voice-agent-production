@@ -1,6 +1,10 @@
 import { describe, expect, test } from "vitest";
 
-import { type SetupState, setupDone } from "@/lib/setup-progress";
+import {
+  CREATION_STEPS,
+  type SetupState,
+  setupDone,
+} from "@/lib/setup-progress";
 
 const state = (over: Partial<SetupState> = {}): SetupState => ({
   described: true,
@@ -28,7 +32,7 @@ describe("setup progress", () => {
   });
 
   test("each later step is done when the draft has no problems in its part", () => {
-    expect(done({ problemParts: ["flow", "tests", "tools"] })).toEqual([
+    expect(done({ problemParts: ["flow", "tools"] })).toEqual([
       "describe",
       "questions",
       "voice",
@@ -38,9 +42,26 @@ describe("setup progress", () => {
       "questions",
       "flow",
       "voice",
-      "test",
     ]);
-    expect(done({ approved: true })).toContain("review");
+  });
+
+  test("Test and Review are done together, once the draft is approved", () => {
+    for (const step of ["test", "review"]) {
+      expect(done({ approved: false })).not.toContain(step);
+      expect(done({ approved: true })).toContain(step);
+    }
+  });
+
+  test("a designed agent's questions are done, whatever its AI builder conversation still needs", () => {
+    expect(done({ blockers: 2, designed: true })).toContain("questions");
+  });
+
+  test("making an agent has exactly three steps", () => {
+    expect(CREATION_STEPS.map((s) => s.label)).toEqual([
+      "Describe",
+      "Questions",
+      "Review and create",
+    ]);
   });
 
   test("an agent without a builder conversation counts its questions as answered once designed", () => {
@@ -49,7 +70,6 @@ describe("setup progress", () => {
       "questions",
       "flow",
       "voice",
-      "test",
     ]);
     expect(done({ described: false, blockers: null, designed: false })).toEqual(
       [],

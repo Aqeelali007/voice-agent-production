@@ -19,7 +19,6 @@ import {
 } from "@/server/agents/deployments";
 import type { AgentStatus } from "@/server/agents/lifecycle";
 import { startTestSession } from "@/server/runtime/session";
-import { addScenario, runScenarios } from "@/server/scenarios/scenarios";
 import { requireOrg } from "@/server/tenancy";
 import { overLimit } from "@/server/rate-limit";
 
@@ -115,33 +114,6 @@ export async function deployVersionAction(
   const ids = z.tuple([AgentId, z.uuid()]).safeParse([agentId, versionId]);
   if (!ids.success) return { error: "This version doesn't exist." };
   const result = await deployVersion(scope, ...ids.data);
-  if (!result.error) refresh();
-  return result;
-}
-
-/** Adds a test scenario to the agent's draft; the server checks it. */
-export async function addScenarioAction(
-  agentId: unknown,
-  scenario: unknown,
-): Promise<{ error?: string; problems?: number }> {
-  const scope = await requireOrg();
-  const id = AgentId.safeParse(agentId);
-  if (!id.success) return { error: "This agent doesn't exist." };
-  const result = await addScenario(scope, id.data, scenario);
-  if (!result.error) refresh();
-  return result;
-}
-
-/** Plays and judges the draft's test scenarios (a minute or two), then shows the new run. */
-export async function runScenariosAction(
-  agentId: unknown,
-): Promise<{ error?: string }> {
-  const scope = await requireOrg();
-  const id = AgentId.safeParse(agentId);
-  if (!id.success) return { error: "This agent doesn't exist." };
-  const limited = await overLimit("scenarios.run", scope.userId);
-  if (limited) return { error: limited };
-  const result = await runScenarios(scope, id.data);
   if (!result.error) refresh();
   return result;
 }

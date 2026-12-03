@@ -1,12 +1,17 @@
 import type { Metadata } from "next";
 import { ThemeProvider } from "next-themes";
-import { Inter } from "next/font/google";
+import { Instrument_Serif, Inter } from "next/font/google";
 
 import { ANNOUNCEMENT_SCRIPT } from "@/components/shell/announcement-bar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "./globals.css";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
+const instrumentSerif = Instrument_Serif({
+  subsets: ["latin"],
+  weight: "400",
+  variable: "--font-instrument-serif",
+});
 
 export const metadata: Metadata = {
   title: { template: "%s · Voice agents", default: "Voice agents" },
@@ -20,7 +25,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     // suppressHydrationWarning: next-themes and the announcement script set attributes on <html> before React loads.
     <html
       lang="en"
-      className={inter.variable}
+      className={`${inter.variable} ${instrumentSerif.variable}`}
       data-scroll-behavior="smooth"
       suppressHydrationWarning
     >

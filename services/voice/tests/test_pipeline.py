@@ -78,3 +78,33 @@ async def test_the_conversation_is_reported_as_heard_and_said_events():
         ("said", "Sure."),
         ("said", "Your phone number please?"),
     ]
+
+
+async def test_the_model_must_call_the_tool_before_speaking_in_a_tool_step():
+    llm = FakeLLM("Booked.", delay=0)
+    built, call = build(llm, node="fetch_status")
+    context = []
+    original = llm._process_context
+
+    async def spy(ctx):
+        context.append(ctx.tool_choice)
+        await original(ctx)
+
+    llm._process_context = spy
+    await run_test(built.pipeline, frames_to_send=[*user_says("ok"), SleepFrame(0.3)])
+    assert context[0] == "required" and "NOT been done" in llm.contexts[0][0]["content"]
+
+
+async def test_a_failed_model_call_is_spoken_and_recorded_in_a_voice_call():
+    from voice.llm import GemmaLLMService
+    from voice.prompts import LLM_FALLBACK
+
+    class Failing(GemmaLLMService):
+        async def get_chat_completions(self, context):
+            raise RuntimeError("Sarvam is down")
+
+    built, call = build(Failing(api_key="test"))  # the voice pipeline: STT, TTS and all, as in a phone call
+    await run_test(built.pipeline, frames_to_send=[*user_says("my delivery is late"), SleepFrame(0.5)])
+    assert any(e["type"] == "llm_error" for e in call.events)
+    said = [e["text"] for e in call.events if e["type"] == "said"]
+    assert " ".join(said) == LLM_FALLBACK[False]["te-IN"]  # the spec's language; no person to offer here

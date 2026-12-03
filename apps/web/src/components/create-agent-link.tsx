@@ -2,7 +2,7 @@ import { PlusIcon } from "lucide-react";
 
 import { ButtonLink } from "@/components/button-link";
 
-/** Opens the builder's first step; the agent is created when the user describes it. */
+/** Opens the first of the three steps that make an agent. It's created at the end of the last one. */
 export function CreateAgentLink({
   variant = "default",
 }: {

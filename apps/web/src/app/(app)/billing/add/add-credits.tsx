@@ -1,98 +1,131 @@
 "use client";
 
 import { InfoIcon } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { SegmentedControl } from "@/components/ui/segmented-control";
-import { cn } from "@/lib/utils";
 import {
-  CUSTOM_TOPUP,
-  SAMPLE_PACKS,
-  TAX_RATE,
-  type Tier,
-  TIERS,
-} from "@/lib/sample/data";
-import { formatRupees, topUpQuote } from "@/lib/sample/topup";
+  formatCredits,
+  formatPaise,
+  GST_PERCENT,
+  TOPUP_PACKS,
+  TOPUP_RUPEES,
+  topUpQuote,
+} from "@/lib/credits";
+import { cn } from "@/lib/utils";
 
-// Add credits, on sample packs: pick a pack or type an amount, see what it buys at a tier, and the total with GST.
-// Continue only says payments aren't connected; nothing is charged.
+import { confirmTopUpAction, startTopUpAction } from "../actions";
 
-const TIER_OPTIONS = (Object.keys(TIERS) as Tier[]).map((tier) => ({
-  value: tier,
-  label: tier,
-}));
-const NUMBER = new Intl.NumberFormat("en-IN");
+// Add credits: pick a pack or type an amount, see the GST and total, and pay with Razorpay Checkout. The server
+// fixes the amount in the order it creates; the balance changes once Razorpay's signature is checked.
 
-export function AddCredits() {
+const CHECKOUT_JS = "https://checkout.razorpay.com/v1/checkout.js";
+
+type RazorpayCheckout = {
+  open(): void;
+  on(event: "payment.failed", handler: () => void): void;
+};
+declare global {
+  interface Window {
+    Razorpay?: new (options: object) => RazorpayCheckout;
+  }
+}
+
+function loadCheckout() {
+  return new Promise<void>((resolve, reject) => {
+    if (window.Razorpay) return resolve();
+    const script = document.createElement("script");
+    script.src = CHECKOUT_JS;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      script.remove(); // so a later click tries again
+      reject(new Error("Razorpay Checkout didn't load"));
+    };
+    document.body.append(script);
+  });
+}
+
+/** `unavailable`: why paying isn't offered here (payments not set up, or not an owner or admin). */
+export function AddCredits({ unavailable }: { unavailable?: string }) {
   const customId = useId();
-  const [tier, setTier] = useState<Tier>("Standard");
-  const [choice, setChoice] = useState<string>("p1000");
+  const [choice, setChoice] = useState<string>("1000");
   const [input, setInput] = useState("");
   const [tried, setTried] = useState(false); // show the custom amount's error once it's been typed in or left
-  const [notice, setNotice] = useState(false);
+  const [message, setMessage] = useState<string>();
+  const [pending, startTransition] = useTransition();
 
   const custom = choice === "custom";
-  const pack = SAMPLE_PACKS.find((p) => p.id === choice);
-  const quote = topUpQuote(
-    pack ? { kind: "pack", pack } : { kind: "custom", input },
-    tier,
-  );
+  const rupees = custom ? input : choice;
+  const quote = topUpQuote(rupees);
   const error = custom && tried && !quote.valid ? quote.error : undefined;
 
+  const pay = () =>
+    startTransition(async () => {
+      setMessage(undefined);
+      const result = await startTopUpAction(rupees);
+      if ("error" in result) return setMessage(result.error);
+      try {
+        await loadCheckout();
+      } catch {
+        return setMessage(
+          "Razorpay's checkout didn't load. Check your connection and try again.",
+        );
+      }
+      const { key, orderId, amount, notes } = result.checkout;
+      const checkout = new window.Razorpay!({
+        key,
+        order_id: orderId,
+        amount,
+        currency: "INR",
+        name: "Voice agents",
+        description: `${formatCredits(quote.valid ? quote.creditPaise : 0)} credits`,
+        notes,
+        handler: (response: object) =>
+          startTransition(async () => {
+            const confirmed = await confirmTopUpAction(response); // redirects to Billing once credited
+            setMessage(confirmed?.error);
+          }),
+      });
+      checkout.on("payment.failed", () =>
+        setMessage("The payment didn't go through. You can try again."),
+      );
+      checkout.open(); // Checkout runs on its own from here; the callbacks above report back
+    });
+
   return (
-    <div className="grid max-w-5xl gap-4 lg:grid-cols-[1fr_20rem]">
+    <div className="grid min-w-0 max-w-5xl gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <Card>
         <CardHeader>
           <CardTitle>Choose credits</CardTitle>
-          <CardAction>
-            <SegmentedControl
-              aria-label="Voice tier, for talk time"
-              options={TIER_OPTIONS}
-              value={tier}
-              onValueChange={setTier}
-            />
-          </CardAction>
         </CardHeader>
         <RadioGroup
           aria-label="Credit pack"
           value={choice}
           onValueChange={(v) => {
             setChoice(v as string);
-            setNotice(false);
+            setMessage(undefined);
           }}
           className="gap-0 divide-y"
         >
-          {SAMPLE_PACKS.map((p) => {
-            const q = topUpQuote({ kind: "pack", pack: p }, tier);
-            return (
-              <Label
-                key={p.id}
-                className={cn(
-                  "cursor-pointer gap-3 px-4 py-3 font-normal leading-normal",
-                  choice === p.id && "bg-muted",
-                )}
-              >
-                <RadioGroupItem value={p.id} />
-                <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
-                  <span className="font-semibold">{formatRupees(p.rupees)}</span>
-                  <span>{NUMBER.format(p.credits)} credits</span>
-                  {p.bonus > 0 && (
-                    <span className="text-success">
-                      +{NUMBER.format(p.bonus)} bonus
-                    </span>
-                  )}
-                </span>
-                <span className="text-muted-foreground tabular-nums">
-                  about {NUMBER.format(q.minutes)} min of talk
-                </span>
-              </Label>
-            );
-          })}
+          {TOPUP_PACKS.map((pack) => (
+            <Label
+              key={pack}
+              className={cn(
+                "cursor-pointer gap-3 px-4 py-3 font-normal leading-normal",
+                choice === String(pack) && "bg-muted",
+              )}
+            >
+              <RadioGroupItem value={String(pack)} />
+              <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
+                <span className="font-semibold">{formatPaise(pack * 100)}</span>
+                <span>{formatCredits(pack * 100)} credits</span>
+              </span>
+            </Label>
+          ))}
           <div
             className={cn(
               "flex flex-wrap items-center gap-3 px-4 py-3",
@@ -125,17 +158,20 @@ export function AddCredits() {
                     setInput(e.target.value);
                     setTried(true);
                     setChoice("custom");
-                    setNotice(false);
+                    setMessage(undefined);
                   }}
                   className="pl-6"
                 />
               </div>
               <p
                 id={`${customId}-help`}
-                className={cn("text-xs", error ? "text-destructive" : "text-muted-foreground")}
+                className={cn(
+                  "text-xs",
+                  error ? "text-destructive" : "text-muted-foreground",
+                )}
               >
                 {error ??
-                  `From ${formatRupees(CUSTOM_TOPUP.min)} to ${formatRupees(CUSTOM_TOPUP.max)}. One credit per rupee, no bonus.`}
+                  `From ${formatPaise(TOPUP_RUPEES.min * 100)} to ${formatPaise(TOPUP_RUPEES.max * 100)}. One credit per rupee.`}
               </p>
             </div>
           </div>
@@ -148,32 +184,40 @@ export function AddCredits() {
         </CardHeader>
         <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 p-4">
           <dt className="text-muted-foreground">Credits</dt>
-          <dd className="text-right tabular-nums">{NUMBER.format(quote.credits)}</dd>
-          <dt className="text-muted-foreground">Bonus credits</dt>
-          <dd className="text-right tabular-nums">{NUMBER.format(quote.bonus)}</dd>
-          <dt className="text-muted-foreground">Talk time ({tier})</dt>
-          <dd className="text-right tabular-nums">about {NUMBER.format(quote.minutes)} min</dd>
-          <dt className="text-muted-foreground">Price</dt>
-          <dd className="text-right tabular-nums">{formatRupees(quote.rupees)}</dd>
-          <dt className="text-muted-foreground">GST ({TAX_RATE * 100}%)</dt>
-          <dd className="text-right tabular-nums">{formatRupees(quote.tax)}</dd>
+          <dd className="text-right tabular-nums">
+            {formatCredits(quote.valid ? quote.creditPaise : 0)}
+          </dd>
+          <dt className="text-muted-foreground">Price (excl. GST)</dt>
+          <dd className="text-right tabular-nums">
+            {formatPaise(quote.valid ? quote.creditPaise : 0)}
+          </dd>
+          <dt className="text-muted-foreground">GST ({GST_PERCENT}%)</dt>
+          <dd className="text-right tabular-nums">
+            {formatPaise(quote.valid ? quote.gstPaise : 0)}
+          </dd>
           <dt className="border-t pt-2 font-semibold">Total with tax</dt>
-          <dd className="border-t pt-2 text-right text-lg font-semibold tabular-nums" aria-live="polite">
-            {formatRupees(quote.total)}
+          <dd
+            className="border-t pt-2 text-right text-lg font-semibold tabular-nums"
+            aria-live="polite"
+          >
+            {formatPaise(quote.valid ? quote.totalPaise : 0)}
           </dd>
         </dl>
         <div className="flex flex-col gap-2 border-t p-4">
           <Button
-            disabled={!quote.valid}
-            onClick={() => setNotice(true)}
+            disabled={!quote.valid || pending || Boolean(unavailable)}
+            onClick={pay}
           >
-            Continue
+            {pending ? "Opening payment…" : "Pay with Razorpay"}
           </Button>
-          <p role="status" className="flex items-start gap-2 text-muted-foreground">
-            {notice && (
+          <p
+            role="status"
+            className="flex items-start gap-2 text-muted-foreground"
+          >
+            {(unavailable ?? message) && (
               <>
                 <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
-                Payments aren&apos;t connected yet, so nothing was charged.
+                {unavailable ?? message}
               </>
             )}
           </p>

@@ -1,56 +1,59 @@
-import { HashIcon, ShieldCheckIcon } from "lucide-react";
+import { CheckIcon, HashIcon } from "lucide-react";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 
+import { PhoneLine } from "@/app/(app)/settings/phone-line";
+import { SettingsCard } from "@/app/(app)/settings/settings-card";
+import { VoicelinkLine } from "@/app/(app)/settings/voicelink-line";
 import { PageBody, PageHeader } from "@/components/page";
 import { ListSkeleton } from "@/components/page-skeleton";
-import { SampleBadge } from "@/components/sample-badge";
-import { SignedIn } from "@/components/signed-in";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
-import { CallsAtOnce, ChooseNumber } from "./choose-number";
+export const metadata: Metadata = { title: "Phone numbers" };
 
-export const metadata: Metadata = { title: "Numbers & channels" };
-
+// Only what the code enforces: buyNumber needs completed KYC, placeCall a manager's consent confirmation, and the
+// voice runtime's AI_DISCLOSURE_RULE (services/voice/voice/prompts.py) is in every call's instructions.
 const COMPLIANCE = [
-  "Numbers are issued in your business's name, so keep your business details up to date.",
-  "Callers hear that the call may be recorded and that they're speaking with an AI employee.",
-  "Numbers on your do-not-call list are never called.",
-  "Outgoing calls happen only between 9 am and 9 pm, India time.",
+  "Your workspace is verified (KYC, with Vobiz or VoiceLink) before you can rent a number from us.",
+  "Your agents call someone only after an owner or admin confirms that person's consent to be called.",
+  "Your agents are told never to claim to be human, and to say they're an AI when a caller asks.",
 ];
 
+/** The workspace's numbers and how to get one: the only place for them (Settings and the agents link here). */
 export default function NumbersPage() {
   return (
     <>
       <PageHeader
-        title="Numbers & channels"
-        description="Phone numbers your employees call from and answer."
+        title="Phone numbers"
+        description="The numbers your agents answer and call from."
         icon={HashIcon}
-      >
-        <SampleBadge />
-      </PageHeader>
+      />
       <PageBody>
-        <Suspense fallback={<ListSkeleton label="Loading numbers" aside />}>
-          <SignedIn>
-            <div className="grid items-start gap-4 lg:grid-cols-[1fr_20rem]">
-              <ChooseNumber />
-              <CallsAtOnce />
-            </div>
-            <Card>
-              <CardHeader>
-                <ShieldCheckIcon aria-hidden className="size-4" />
-                <CardTitle>Staying compliant</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
-                  {COMPLIANCE.map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-              </CardContent>
-            </Card>
-          </SignedIn>
-        </Suspense>
+        <div className="flex w-full max-w-4xl min-w-0 flex-col gap-4">
+          <Suspense fallback={<ListSkeleton label="Loading numbers" />}>
+            <PhoneLine />
+          </Suspense>
+          <Suspense
+            fallback={<ListSkeleton label="Loading VoiceLink numbers" />}
+          >
+            <VoicelinkLine />
+          </Suspense>
+          <SettingsCard
+            title="Staying compliant"
+            description="Rules every workspace's calls follow."
+          >
+            <ul className="grid gap-2.5 text-muted-foreground">
+              {COMPLIANCE.map((line) => (
+                <li key={line} className="flex gap-2 leading-5">
+                  <CheckIcon
+                    aria-hidden
+                    className="mt-0.5 size-4 shrink-0 text-muted-foreground/70"
+                  />
+                  {line}
+                </li>
+              ))}
+            </ul>
+          </SettingsCard>
+        </div>
       </PageBody>
     </>
   );

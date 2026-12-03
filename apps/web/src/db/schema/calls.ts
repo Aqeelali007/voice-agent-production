@@ -6,6 +6,7 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -62,7 +63,17 @@ export const calls = pgTable(
     versionId: uuid("version_id")
       .notNull()
       .references(() => agentVersions.id, { onDelete: "cascade" }),
-    channel: text("channel").$type<"browser" | "phone">().notNull(),
+    channel: text("channel")
+      .$type<"browser" | "phone">()
+      .notNull()
+      .default("browser"),
+    direction: text("direction").$type<"inbound" | "outbound">(), // phone calls only
+    caller: text("caller"), // phone calls: the caller's last 4 digits, "••••1234"; never the full number
+    callerKey: text("caller_key"), // keyed hash of the caller's number (telephony/caller-key.ts); never the number
+    providerCallId: text("provider_call_id"), // the phone provider's call id (Vobiz CallUUID)
+    carrier: text("carrier").$type<"voicelink">(), // a phone call's carrier; null: Vobiz
+    transfer: jsonb("transfer").$type<Record<string, unknown>>(), // a phone call's transfer to a person
+    connectedAt: timestamp("connected_at", { withTimezone: true }), // a phone call's runtime session first connected
     mode: text("mode").$type<"voice" | "text">().notNull(),
     userId: uuid("user_id").references(() => users.id, {
       onDelete: "set null",
@@ -83,6 +94,19 @@ export const calls = pgTable(
   (t) => [
     index("calls_org_started_idx").on(t.organizationId, t.startedAt),
     index("calls_agent_started_idx").on(t.agentId, t.startedAt),
+    // a replayed answer webhook can't start a second call
+    uniqueIndex("calls_channel_provider_call_unique").on(
+      t.channel,
+      t.providerCallId,
+    ),
+    check(
+      "calls_direction_known",
+      sql`${t.direction} is null or ${t.direction} in ('inbound','outbound')`,
+    ),
+    check(
+      "calls_carrier_known",
+      sql`${t.carrier} is null or ${t.carrier} = 'voicelink'`,
+    ),
     check(
       "calls_status_known",
       sql`${t.status} in ('in_progress','ended','failed')`,

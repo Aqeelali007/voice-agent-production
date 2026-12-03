@@ -33,6 +33,14 @@ describe("add credits", () => {
     expect(seen.set).not.toHaveBeenCalledWith("custom");
   });
 
+  test("when paying isn't offered it says why, and the button can't be pressed", () => {
+    const html = renderToStaticMarkup(
+      <AddCredits unavailable="Payments aren't set up yet." />,
+    );
+    expect(html).toContain("Payments aren&#x27;t set up yet.");
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>Pay with Razorpay/);
+  });
+
   test("typing an amount picks Custom", () => {
     (seen.field.onChange as unknown as (e: unknown) => void)({
       target: { value: "1500" },

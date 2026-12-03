@@ -17,8 +17,7 @@ from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
-from tests.fakes import SPEC, FakeApi, FakeLLM, FakeTransport
-from tests.test_speech import RecordingTTS
+from tests.fakes import SPEC, FakeApi, FakeLLM, FakeTransport, RecordingTTS
 from voice.context import build_system_prompt
 from voice.ending import GOODBYE_GRACE_SECS, PipelineHangup, enforce_call_limit
 from voice.flow import CallFlow
@@ -166,13 +165,15 @@ async def test_the_limit_the_caller_hanging_up_and_the_flows_ending_end_the_call
     await enforce_call_limit(call, hangup, nothing, sleep=Clock().sleep)
     assert call.end(None) is False  # the caller hangs up just after
     closing = call.enter("closing")  # and the flow reaches its ending
-    assert closing["pre_actions"][-1] == {"type": "end_conversation"}
+    _, end = await closing["functions"][0].handler({}, None)
+    assert end["pre_actions"][-1] == {"type": "end_conversation"}
     assert call.state.outcome == "time_limit" and len(ended(call)) == 1 and len(hangup.ends) == 1
 
 
 async def test_a_call_already_ending_keeps_its_reason_and_says_no_second_goodbye():
     call, hangup = CallFlow(limited(), [], FakeApi()), Hangup()
-    call.enter("closing")  # the flow ended the call just before the limit
+    closing = call.enter("closing")  # the flow ended the call just before the limit
+    await closing["functions"][0].handler({}, None)
     await enforce_call_limit(call, hangup, nothing, sleep=Clock().sleep)
     assert call.state.outcome == "ended" and ended(call) == [{"type": "ended", "outcome": "ended"}]
     assert hangup.ends == [] and hangup.cancels == 1  # still cut off if its goodbye never finishes

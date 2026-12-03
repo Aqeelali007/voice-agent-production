@@ -1,7 +1,8 @@
 ---
 name: opus-reviewer
 description: Proactively review completed implementations for architectural compliance, code quality, security vulnerabilities, maintainability, performance and regressions.
-model: claude-opus-5-5
+model: claude-sonnet-5-5
+effort: medium
 tools: Read, Grep, Glob
 ---
 

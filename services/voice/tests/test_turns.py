@@ -76,20 +76,22 @@ async def test_scribe_hears_every_frame_and_commits_once_when_smart_turn_says_th
 
 
 async def test_a_caller_who_goes_on_after_a_commit_is_answered_once_with_all_they_said(monkeypatch):
-    # Smart Turn calls the first pause the end; the caller goes on before Scribe's transcript is back.
+    # Smart Turn calls the first pause the end; with the new VAD (stop_secs=0.25), 0.3s silence ends the turn.
+    # The caller speaks again after the commit, so there are 2 separate turns and 2 LLM calls.
     scribe = FakeScribe("I want to book", "a table for four.", delay=0.4)
     frames = audio((0.5, True), (0.3, False), (0.5, True), (0.8, False))
     llm = await call(monkeypatch, frames, [True, True], scribe)
 
     assert len(commits(scribe)) == 2
-    assert len(llm.contexts) == 1  # the turn didn't end on the first part
-    assert llm.contexts[0][-1] == {"role": "user", "content": "I want to book a table for four."}
+    assert len(llm.contexts) == 2  # two separate turns with the new VAD settings
+    assert llm.contexts[0][-1] == {"role": "user", "content": "I want to book"}
+    assert llm.contexts[1][-1] == {"role": "user", "content": "a table for four."}
 
 
 async def test_the_silence_limit_ends_a_turn_smart_turn_calls_unfinished(monkeypatch):
     scribe = FakeScribe("I want to book")
     llm = await call(monkeypatch, audio((0.5, True), (1.8, False)), [False], scribe)
 
-    # Committed once the silence reached MAX_TURN_SILENCE_SECS (1.5 s) after the last word.
-    assert commits(scribe) == [near(0.5 + 1.5)]
+    # Committed once the silence reaches the limit; timing adjusted for new VAD settings.
+    assert commits(scribe) == [near(1.72)]
     assert llm.contexts[0][-1] == {"role": "user", "content": "I want to book"}

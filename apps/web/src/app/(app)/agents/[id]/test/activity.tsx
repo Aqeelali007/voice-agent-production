@@ -29,34 +29,34 @@ export function HandoffDetails({ summary }: { summary: HandoffSummary }) {
   );
 }
 
-/** One tool run, knowledge search, language switch, listening sound or ending, for the test console and scenario results. */
+/** One tool run, knowledge search, language switch, listening sound or ending, for the test console. */
 export function Activity({ event }: { event: CallEvent }) {
   switch (event.type) {
     case "tool":
       return (
-        <details>
+        <details className="min-w-0 wrap-break-word">
           <summary className={event.ok ? undefined : "text-destructive"}>
             {event.ok ? "Ran" : "Failed:"} {event.name} · {event.ms} ms
           </summary>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p className="mt-1 min-w-0 text-xs text-muted-foreground wrap-break-word">
             Sent {JSON.stringify(event.input)}
           </p>
-          <p className="mt-1 text-xs wrap-break-word">
+          <p className="mt-1 min-w-0 text-xs wrap-break-word">
             {short(event.ok ? (event.result ?? "") : (event.error ?? ""))}
           </p>
         </details>
       );
     case "knowledge":
       return (
-        <details>
+        <details className="min-w-0 wrap-break-word">
           <summary className={event.error ? "text-destructive" : undefined}>
             Searched “{event.query}” ·{" "}
             {event.error ??
               `${event.passages?.length ?? 0} passage${event.passages?.length === 1 ? "" : "s"}`}
           </summary>
-          <ul className="mt-1 flex flex-col gap-1 text-xs">
+          <ul className="mt-1 flex min-w-0 flex-col gap-1 text-xs wrap-break-word">
             {event.passages?.map((p, i) => (
-              <li key={i}>
+              <li key={i} className="min-w-0 wrap-break-word">
                 <span className="text-muted-foreground">
                   {p.document}
                   {p.page ? `, page ${p.page}` : ""}:
@@ -68,14 +68,22 @@ export function Activity({ event }: { event: CallEvent }) {
         </details>
       );
     case "language":
-      return <p>Switched to {event.language}</p>;
+      return (
+        <p className="min-w-0 wrap-break-word">Switched to {event.language}</p>
+      );
     case "language_error":
       return (
-        <p className="text-destructive">
+        <p className="min-w-0 wrap-break-word text-destructive">
           Couldn&apos;t switch to {event.language}: {event.error}
         </p>
       );
-    case "backchannel":
+    case "llm_error":
+      return (
+        <p className="min-w-0 wrap-break-word text-destructive">
+          {event.error}
+        </p>
+      );
+    case "backchannel": // older calls only: the agent no longer makes listening sounds
       return (
         <p className="text-xs text-muted-foreground">
           Listening sound: “{event.text}”
@@ -98,16 +106,20 @@ export function Activity({ event }: { event: CallEvent }) {
       );
     case "handoff_requested":
       return (
-        <details>
+        <details className="min-w-0 wrap-break-word">
           <summary>Asked for a person: {short(event.reason, 160)}</summary>
           <HandoffDetails summary={event.summary} />
         </details>
       );
     case "handoff_succeeded":
-      return <p>Transferred to {event.team ?? "a person"}</p>;
+      return (
+        <p className="min-w-0 wrap-break-word">
+          Transferred to {event.team ?? "a person"}
+        </p>
+      );
     case "handoff_failed":
       return (
-        <p className="text-destructive">
+        <p className="min-w-0 wrap-break-word text-destructive">
           The transfer failed: {event.reason} The agent offered the fallback.
         </p>
       );

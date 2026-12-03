@@ -5,6 +5,8 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
 
+import { GetOnlineHint } from "@/app/(app)/agents/[id]/_components/get-online-hint";
+import { ServiceCard } from "@/app/(app)/agents/[id]/tools/service-card";
 import { ToolsForm } from "@/app/(app)/agents/[id]/tools/tools-form";
 import { ButtonLink } from "@/components/button-link";
 import { PageBody } from "@/components/page";
@@ -24,8 +26,13 @@ import {
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getAgent } from "@/server/agents/agents";
+import {
+  listAgentServices,
+  listAssignableNativeActions,
+} from "@/server/agents/tools";
 import { listIntegrations } from "@/server/integrations/integrations";
 import { requireOrg } from "@/server/tenancy";
+import { canManage } from "@/server/workspace";
 
 export const metadata: Metadata = { title: "Actions" };
 
@@ -52,39 +59,75 @@ async function Tools({
   const parsed = z.uuid().safeParse(id);
   if (!parsed.success) notFound();
   const scope = await requireOrg();
-  const [found, integrations] = await Promise.all([
+  const [found, allIntegrations] = await Promise.all([
     getAgent(scope, parsed.data),
     listIntegrations(scope),
   ]);
+  const integrations = allIntegrations.filter(
+    (i) => i.provider === "custom_api",
+  );
   if (!found) notFound();
   const { spec } = found;
+  const services = spec ? await listAgentServices(scope, spec.tools) : [];
+  const nativeChoices = spec ? await listAssignableNativeActions(scope) : [];
+  const hasCustomTools = spec?.tools.some((tool) => !tool.action_id) ?? false;
 
   return (
     <PageBody>
+      <GetOnlineHint agentId={id} part="tools" />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
         <div className="min-w-0">
-          {spec?.tools.length ? (
+          {spec ? (
             <div className="flex flex-col gap-6">
               <p className="max-w-2xl text-muted-foreground">
-                What the agent can do during a call. Connect each tool to the
-                API or webhook it calls; a tool that isn&apos;t connected
-                can&apos;t run.{" "}
-                <Link
-                  href="/integrations/new"
-                  className="underline underline-offset-2"
-                >
-                  Add an integration
-                </Link>
-                .
+                What the agent can do during a call. Each service appears once:
+                connecting it gives this agent all of its actions. Changes go to
+                the draft; approve the draft to use them on calls. A service
+                that is disconnected or needs reconnecting can&apos;t run
+                actions, even in an approved version.
               </p>
-              <ToolsForm
-                agentId={id}
-                tools={spec.tools}
-                integrations={integrations.map((i) => ({
-                  id: i.id,
-                  label: `${i.name} · ${i.method} ${new URL(i.url).host}`,
-                }))}
-              />
+              <section className="flex flex-col gap-3">
+                <h2 className="font-medium">Connected apps</h2>
+                <ul className="divide-y rounded-xl border bg-card">
+                  {services.map((service) => (
+                    <ServiceCard
+                      key={service.provider}
+                      agentId={id}
+                      service={service}
+                      canManage={canManage(scope)}
+                    />
+                  ))}
+                </ul>
+              </section>
+              {hasCustomTools && (
+                <section className="flex flex-col gap-3">
+                  <h2 className="font-medium">Custom API tools</h2>
+                  <p className="max-w-2xl text-muted-foreground">
+                    Connect each tool to the API or webhook it calls; a tool
+                    that isn&apos;t connected can&apos;t run.{" "}
+                    <Link
+                      href="/integrations/new"
+                      className="underline underline-offset-2"
+                    >
+                      Add a Custom API
+                    </Link>
+                    .
+                  </p>
+                  <ToolsForm
+                    agentId={id}
+                    tools={spec!.tools}
+                    nativeChoices={nativeChoices.map((n) => ({
+                      connectionId: n.connectionId,
+                      actionId: n.actionId,
+                      label: `${n.connectionLabel} · ${n.actionLabel}`,
+                    }))}
+                    integrations={integrations.map((i) => ({
+                      id: i.id,
+                      label: `${i.name} · ${i.method} ${new URL(i.url).host}`,
+                    }))}
+                  />
+                </section>
+              )}
             </div>
           ) : (
             <Empty className="border">
@@ -104,7 +147,7 @@ async function Tools({
         </div>
         <Card className="h-fit">
           <CardHeader>
-            <CardTitle>Connected systems</CardTitle>
+            <CardTitle>Custom APIs</CardTitle>
             <CardAction>
               <ButtonLink href="/integrations/new" variant="ghost" size="sm">
                 Add
@@ -129,8 +172,7 @@ async function Tools({
             </CardRows>
           ) : (
             <p className="p-4 text-muted-foreground">
-              No systems connected yet. Add an API or webhook the employee can
-              call.
+              No Custom API yet. Add an API or webhook the employee can call.
             </p>
           )}
         </Card>

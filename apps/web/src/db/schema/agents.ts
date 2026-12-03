@@ -48,6 +48,7 @@ export const agents = pgTable(
       .$onUpdate(() => new Date()),
   },
   (t) => [
+    uniqueIndex("agents_org_id_unique").on(t.organizationId, t.id),
     index("agents_org_status_idx").on(t.organizationId, t.status),
     check(
       "agents_status_known",
@@ -85,6 +86,11 @@ export const agentVersions = pgTable(
     approvedAt: timestamp("approved_at", { withTimezone: true }),
   },
   (t) => [
+    uniqueIndex("agent_versions_org_agent_id_unique").on(
+      t.organizationId,
+      t.agentId,
+      t.id,
+    ),
     uniqueIndex("agent_versions_agent_number_unique").on(t.agentId, t.number),
     check(
       "agent_versions_state_known",

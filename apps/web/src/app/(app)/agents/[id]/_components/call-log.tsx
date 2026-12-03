@@ -25,6 +25,7 @@ import {
 export type CallLogRow = {
   id: string;
   kind: string; // "Phone call", "Test call, typed"
+  phone: boolean; // a call to a phone number, not a test call
   result: string; // callResult()
   failed: boolean;
   who: string | null; // the person who made a test call
@@ -127,6 +128,12 @@ export function CallLog({ rows }: { rows: CallLogRow[] }) {
           {shown.map((r) => (
             <TableRow key={r.id}>
               <TableCell>
+                <Badge
+                  variant={r.phone ? "info" : "secondary"}
+                  className="mr-2"
+                >
+                  {r.phone ? "Phone" : "Test"}
+                </Badge>
                 <Link
                   href={`/calls/${r.id}`}
                   className="font-medium underline-offset-2 hover:underline"

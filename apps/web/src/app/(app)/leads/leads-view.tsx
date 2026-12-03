@@ -66,8 +66,15 @@ const CHIPS = [
 ] as const;
 type Chip = (typeof CHIPS)[number]["key"];
 
-const INTEREST_BADGE = { Hot: "info", Warm: "secondary", Cold: "outline" } as const;
-const OUTCOME_BADGE = { Qualified: "success", "No response": "warning" } as const;
+const INTEREST_BADGE = {
+  Hot: "info",
+  Warm: "secondary",
+  Cold: "outline",
+} as const;
+const OUTCOME_BADGE = {
+  Qualified: "success",
+  "No response": "warning",
+} as const;
 
 const when = (r: LeadRow) =>
   `${r.lastDaysAgo === 0 ? "Today" : r.lastDaysAgo === 1 ? "Yesterday" : `${r.lastDaysAgo} days ago`}, ${r.lastTime}`;
@@ -117,9 +124,21 @@ export function LeadsView() {
     <div className="flex flex-col gap-4">
       <StatTiles
         tiles={[
-          { label: "Total leads", value: STATS.total, note: "Everyone your employee spoke to" },
-          { label: "Qualified", value: STATS.qualified, note: "Their latest call qualified" },
-          { label: "Pending callback", value: STATS.pendingCallback, note: "Asked to be called back" },
+          {
+            label: "Total leads",
+            value: STATS.total,
+            note: "Everyone your employee spoke to",
+          },
+          {
+            label: "Qualified",
+            value: STATS.qualified,
+            note: "Their latest call qualified",
+          },
+          {
+            label: "Pending callback",
+            value: STATS.pendingCallback,
+            note: "Asked to be called back",
+          },
           { label: "Hot", value: STATS.hot, note: "Most likely to book" },
         ]}
       />
@@ -169,7 +188,11 @@ export function LeadsView() {
         />
       </div>
 
-      <div role="group" aria-label="Filters" className="flex flex-wrap items-center gap-2">
+      <div
+        role="group"
+        aria-label="Filters"
+        className="flex flex-wrap items-center gap-2"
+      >
         {CHIPS.map((chip) => {
           const on = chips.has(chip.key);
           return (
@@ -192,12 +215,21 @@ export function LeadsView() {
         })}
       </div>
 
-      <p className="flex flex-wrap items-center gap-x-2 text-muted-foreground" aria-live="polite">
+      <p
+        className="flex flex-wrap items-center gap-x-2 text-muted-foreground"
+        aria-live="polite"
+      >
         <span>
-          {shown.length} lead{shown.length === 1 ? "" : "s"} · {credits} credits used
+          {shown.length} lead{shown.length === 1 ? "" : "s"} · {credits} credits
+          used
         </span>
         {filtered && (
-          <Button variant="link" size="sm" className="h-auto px-0" onClick={clear}>
+          <Button
+            variant="link"
+            size="sm"
+            className="h-auto px-0"
+            onClick={clear}
+          >
             Clear filters
           </Button>
         )}
@@ -210,7 +242,9 @@ export function LeadsView() {
               <SearchXIcon />
             </EmptyMedia>
             <EmptyTitle>No leads match</EmptyTitle>
-            <EmptyDescription>Try another search or fewer filters.</EmptyDescription>
+            <EmptyDescription>
+              Try another search or fewer filters.
+            </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <Button variant="outline" onClick={clear}>
@@ -243,7 +277,9 @@ export function LeadsView() {
                     ))}
                   </ul>
                 ) : (
-                  <p className="p-4 text-muted-foreground">No {interest.toLowerCase()} leads here.</p>
+                  <p className="p-4 text-muted-foreground">
+                    No {interest.toLowerCase()} leads here.
+                  </p>
                 )}
               </Card>
             );
@@ -252,15 +288,21 @@ export function LeadsView() {
       ) : view === "list" ? (
         <Card>
           <Table>
-            <caption className="sr-only">Leads, {LEAD_SORTS[sort].toLowerCase()}</caption>
+            <caption className="sr-only">
+              Leads, {LEAD_SORTS[sort].toLowerCase()}
+            </caption>
             <TableHeader>
               <TableRow>
                 <TableHead scope="col">Lead</TableHead>
                 <TableHead scope="col">Interest</TableHead>
                 <TableHead scope="col">Outcome</TableHead>
                 <TableHead scope="col">Captured</TableHead>
-                <TableHead scope="col" className="text-right">Calls</TableHead>
-                <TableHead scope="col" className="text-right">Credits</TableHead>
+                <TableHead scope="col" className="text-right">
+                  Calls
+                </TableHead>
+                <TableHead scope="col" className="text-right">
+                  Credits
+                </TableHead>
                 <TableHead scope="col">Last contacted</TableHead>
               </TableRow>
             </TableHeader>
@@ -269,23 +311,44 @@ export function LeadsView() {
                 <TableRow key={r.id}>
                   <TableCell>
                     <div className="flex items-center gap-2">
-                      <Avatar name={r.name} letters={2} shape="round" className="size-7" />
+                      <Avatar
+                        name={r.name}
+                        letters={2}
+                        shape="round"
+                        className="size-7"
+                      />
                       <div className="min-w-0">
                         <p className="font-medium">{r.name}</p>
-                        <p className="font-mono text-xs text-muted-foreground">{r.phone}</p>
+                        <p className="font-mono text-xs text-muted-foreground">
+                          {r.phone}
+                        </p>
                       </div>
                     </div>
                   </TableCell>
                   <TableCell>
-                    <Badge variant={INTEREST_BADGE[r.interest]}>{r.interest}</Badge>
+                    <Badge variant={INTEREST_BADGE[r.interest]}>
+                      {r.interest}
+                    </Badge>
                   </TableCell>
                   <TableCell>
-                    {r.outcome ? <Badge variant={OUTCOME_BADGE[r.outcome]}>{r.outcome}</Badge> : "–"}
+                    {r.outcome ? (
+                      <Badge variant={OUTCOME_BADGE[r.outcome]}>
+                        {r.outcome}
+                      </Badge>
+                    ) : (
+                      "–"
+                    )}
                   </TableCell>
                   <TableCell>{r.captured ?? "–"}</TableCell>
-                  <TableCell className="text-right tabular-nums">{r.calls}</TableCell>
-                  <TableCell className="text-right tabular-nums">{r.credits}</TableCell>
-                  <TableCell className="whitespace-nowrap text-muted-foreground">{when(r)}</TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {r.calls}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {r.credits}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap text-muted-foreground">
+                    {when(r)}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -317,21 +380,33 @@ export function LeadsView() {
   );
 }
 
-function LeadCard({ lead, withSummary }: { lead: LeadRow; withSummary?: boolean }) {
+function LeadCard({
+  lead,
+  withSummary,
+}: {
+  lead: LeadRow;
+  withSummary?: boolean;
+}) {
   return (
     <article className="flex flex-col gap-2 rounded-lg border bg-card p-3 shadow-xs">
       <div className="flex items-center gap-2">
         <Avatar name={lead.name} letters={2} shape="round" className="size-8" />
         <div className="min-w-0 flex-1">
           <h3 className="truncate font-medium">{lead.name}</h3>
-          <p className="font-mono text-xs text-muted-foreground">{lead.phone}</p>
+          <p className="font-mono text-xs text-muted-foreground">
+            {lead.phone}
+          </p>
         </div>
         <Badge variant={INTEREST_BADGE[lead.interest]}>{lead.interest}</Badge>
       </div>
-      {withSummary && lead.summary && <p className="text-muted-foreground">{lead.summary}</p>}
+      {withSummary && lead.summary && (
+        <p className="text-muted-foreground">{lead.summary}</p>
+      )}
       <div className="flex flex-wrap items-center gap-1.5">
         {lead.captured && <Badge variant="outline">{lead.captured}</Badge>}
-        {lead.outcome && <Badge variant={OUTCOME_BADGE[lead.outcome]}>{lead.outcome}</Badge>}
+        {lead.outcome && (
+          <Badge variant={OUTCOME_BADGE[lead.outcome]}>{lead.outcome}</Badge>
+        )}
         {lead.pendingCallback && <Badge variant="info">Callback</Badge>}
       </div>
       <p className="flex items-center gap-1 text-xs text-muted-foreground">

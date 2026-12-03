@@ -1,5 +1,13 @@
-import { Section } from "@/components/section";
-import { StatTiles } from "@/components/stat-tiles";
+import { ChevronRightIcon } from "lucide-react";
+
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { formatMs, formatPercent, languageName } from "@/lib/format";
 import { CHECKS, FOLLOW_UPS_LABEL, RUBRIC } from "@/lib/quality";
 import {
@@ -8,7 +16,15 @@ import {
 } from "@/server/calls/analytics";
 import { type CallFilters, callsHref, OUTCOMES } from "@/server/calls/filters";
 
-import { BarList, ChartPanel, Columns, Heatmap, Numbers } from "./charts";
+import {
+  BarList,
+  ChartGroup,
+  ChartPanel,
+  Columns,
+  Heatmap,
+  Numbers,
+} from "./charts";
+import { MetricStrip } from "./metric-strip";
 import { CallsOverTime, Funnel, OutcomesBar } from "./trends";
 
 // The analytics page's charts and its technical figures, all over the same filtered calls (`slice`).
@@ -169,12 +185,13 @@ export function Breakdowns({
 export function Quality({ stats }: { stats: Stats }) {
   const { measured, judged, judgedCalls } = stats.quality;
   return (
-    <Section
+    <ChartGroup
       title="Call quality"
       description="For each check, how many of the calls it applied to passed. Calls a check didn't apply to aren't counted."
     >
       <RateTable
         title="Measured from the call"
+        note="Read from what each call recorded, without the AI."
         rows={measured.map((r) => ({ ...r, label: CHECKS[r.key] }))}
         empty="No check applied to these calls yet."
       />
@@ -183,7 +200,7 @@ export function Quality({ stats }: { stats: Stats }) {
         note={
           judgedCalls
             ? `The AI's reading of ${judgedCalls} analysed call${judgedCalls === 1 ? "" : "s"}; it can be wrong.`
-            : undefined
+            : "The AI's reading of analysed calls; it can be wrong."
         }
         rows={judged.map((r) => ({
           ...r,
@@ -194,7 +211,7 @@ export function Quality({ stats }: { stats: Stats }) {
         }))}
         empty="No call in this view has the AI's verdicts yet. Phone calls are analysed when they end, test calls from their page."
       />
-    </Section>
+    </ChartGroup>
   );
 }
 
@@ -205,52 +222,66 @@ function RateTable({
   empty,
 }: {
   title: string;
-  note?: string;
+  note: string;
   rows: { key: string; label: string; passed: number; of: number }[];
   empty: string;
 }) {
   return (
-    <div className="grid gap-3">
-      <h3 className="font-medium">{title}</h3>
-      {note && <p className="text-muted-foreground">{note}</p>}
-      {rows.length ? (
-        <div className="overflow-x-auto rounded-xl border bg-card">
-          <table className="w-full">
-            <caption className="sr-only">{title}: pass rate per check</caption>
-            <thead>
-              <tr className="border-b">
-                <th scope="col" className="p-3 text-left font-medium">
-                  Check
-                </th>
-                <th scope="col" className="p-3 text-right font-medium">
-                  Passed
-                </th>
-                <th scope="col" className="p-3 text-right font-medium">
-                  Of calls
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.key} className="border-b last:border-b-0">
-                  <th scope="row" className="p-3 text-left font-normal">
-                    {r.label}
-                  </th>
-                  <td className="p-3 text-right tabular-nums">
+    <ChartPanel
+      title={title}
+      description={note}
+      empty={!rows.length && empty}
+      flush
+    >
+      <Table>
+        <caption className="sr-only">{title}: pass rate per check</caption>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead scope="col" className="px-4">
+              Check
+            </TableHead>
+            <TableHead scope="col" className="w-48 text-right">
+              Passed
+            </TableHead>
+            <TableHead scope="col" className="px-4 text-right">
+              Of calls
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((r) => (
+            <TableRow key={r.key}>
+              <th
+                scope="row"
+                className="px-4 py-2.5 text-left font-normal whitespace-normal"
+              >
+                {r.label}
+              </th>
+              <TableCell>
+                <div className="flex items-center justify-end gap-2">
+                  {/* the percentage beside it carries the figure */}
+                  <span
+                    aria-hidden
+                    className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-muted sm:block"
+                  >
+                    <span
+                      className="block h-full rounded-full bg-chart-1"
+                      style={{ width: `${(r.passed / r.of) * 100}%` }}
+                    />
+                  </span>
+                  <span className="w-12 text-right tabular-nums">
                     {formatPercent(r.passed / r.of)}
-                  </td>
-                  <td className="p-3 text-right tabular-nums">
-                    {r.passed} of {r.of}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <p className="text-muted-foreground">{empty}</p>
-      )}
-    </div>
+                  </span>
+                </div>
+              </TableCell>
+              <TableCell className="px-4 text-right whitespace-nowrap text-muted-foreground tabular-nums">
+                {r.passed} of {r.of}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </ChartPanel>
   );
 }
 
@@ -267,53 +298,64 @@ export function Technical({ stats }: { stats: Stats }) {
     ["Total, until the caller hears the reply", stats.latency.firstAudio],
   ] as const;
   return (
-    <details className="border-t pt-8">
-      <summary className="w-fit cursor-pointer rounded-sm font-semibold">
+    <details className="group border-t pt-6">
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm px-1 font-semibold outline-none focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
+        <ChevronRightIcon
+          aria-hidden
+          className="size-4 text-muted-foreground transition-transform group-open:rotate-90 motion-reduce:transition-none"
+        />
         Technical details
+        <span className="font-normal text-xs text-muted-foreground">
+          · latency, tools and failures
+        </span>
       </summary>
-      <div className="mt-5 grid gap-5">
-        <p className="text-muted-foreground">
-          Voice calls only: pipeline stages are timed from when the caller
-          stopped speaking; provider TTFT is from each AI request to its first
-          content or tool delta. Tool execution wait is shown separately from
-          plain-turn provider latency ({stats.turns} turn
-          {stats.turns === 1 ? "" : "s"}). P50 is typical; P95 is the slow end.
-        </p>
-        <div className="overflow-x-auto rounded-xl border bg-card">
-          <table className="w-full">
+      <div className="mt-4 grid gap-4">
+        <ChartPanel
+          title="Latency per caller turn"
+          description={`Voice calls only: pipeline stages are timed from when the caller stopped speaking; provider TTFT is from each AI request to its first content or tool delta. Tool execution wait is shown separately from plain-turn provider latency (${stats.turns} turn${stats.turns === 1 ? "" : "s"}). P50 is typical; P95 is the slow end.`}
+          empty={false}
+          flush
+        >
+          <Table>
             <caption className="sr-only">Latency per caller turn</caption>
-            <thead>
-              <tr className="border-b">
-                <th scope="col" className="p-3 text-left font-medium">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead scope="col" className="px-4">
                   Measure
-                </th>
-                <th scope="col" className="p-3 text-right font-medium">
+                </TableHead>
+                <TableHead scope="col" className="text-right">
                   P50
-                </th>
-                <th scope="col" className="p-3 text-right font-medium">
+                </TableHead>
+                <TableHead scope="col" className="px-4 text-right">
                   P95
-                </th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {rows.map(([label, p]) => (
-                <tr key={label} className="border-b last:border-b-0">
-                  <th scope="row" className="p-3 text-left font-normal">
+                <TableRow key={label}>
+                  <th
+                    scope="row"
+                    className="px-4 py-2.5 text-left font-normal whitespace-normal"
+                  >
                     {label}
                   </th>
-                  <td className="p-3 text-right tabular-nums">
+                  <TableCell className="text-right font-mono text-xs tabular-nums">
                     {formatMs(p?.p50 ?? null)}
-                  </td>
-                  <td className="p-3 text-right tabular-nums">
+                  </TableCell>
+                  <TableCell className="px-4 text-right font-mono text-xs tabular-nums">
                     {formatMs(p?.p95 ?? null)}
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-        </div>
-        <StatTiles
-          tiles={[
+            </TableBody>
+          </Table>
+        </ChartPanel>
+        <MetricStrip
+          title="Reliability"
+          description="Tool runs, first-audio speed and failures over these calls."
+          className="xl:grid-cols-5"
+          metrics={[
             {
               label: "Tool turns",
               value: stats.toolTurns,
@@ -340,9 +382,12 @@ export function Technical({ stats }: { stats: Stats }) {
               note: "Calls cut off at their limit",
             },
           ]}
+          footer="Not recorded yet: barge-ins (the voice service doesn't report interruptions), speech-to-text and voice failure rates, and phone line failures (no phone calling yet)."
         />
-        <StatTiles
-          tiles={[
+        <MetricStrip
+          title="Conversation signals"
+          description="Where callers and the agent struggled to understand each other."
+          metrics={[
             {
               label: "Repeat requests",
               value: signals.clarifications,
@@ -360,11 +405,6 @@ export function Technical({ stats }: { stats: Stats }) {
             },
           ]}
         />
-        <p className="text-muted-foreground">
-          Not recorded yet: barge-ins (the voice service doesn&apos;t report
-          interruptions), speech-to-text and voice failure rates, and phone line
-          failures (no phone calling yet).
-        </p>
       </div>
     </details>
   );

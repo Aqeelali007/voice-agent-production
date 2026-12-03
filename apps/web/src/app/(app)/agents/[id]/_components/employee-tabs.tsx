@@ -28,7 +28,7 @@ export function EmployeeTabs({ agentId }: { agentId: string }) {
   return (
     <nav
       aria-label="Employee sections"
-      className="flex shrink-0 items-center gap-5 overflow-x-auto border-b px-4 [scrollbar-width:none] md:px-6"
+      className="flex min-w-0 max-w-full shrink-0 items-center gap-4 overflow-x-auto border-b px-4 [scrollbar-width:none] md:gap-5 md:px-6"
     >
       {TABS.map((tab) => {
         const active = isActive(tab.path);
@@ -38,7 +38,7 @@ export function EmployeeTabs({ agentId }: { agentId: string }) {
             href={base + tab.path}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "-mb-px inline-flex h-10 shrink-0 items-center border-b-2 text-sm font-medium whitespace-nowrap outline-none transition-colors focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50",
+              "-mb-px inline-flex h-11 shrink-0 items-center border-b-2 text-sm font-medium whitespace-nowrap outline-none transition-colors focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50",
               active
                 ? "border-primary text-foreground"
                 : "border-transparent text-muted-foreground hover:text-foreground",

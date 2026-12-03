@@ -5,8 +5,8 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
 
+import { GetOnlineHint } from "@/app/(app)/agents/[id]/_components/get-online-hint";
 import { VoiceForm } from "@/app/(app)/agents/[id]/voice/voice-form";
-import { AgentSetupProgress } from "@/app/(app)/agents/[id]/setup-progress";
 import { PageBody } from "@/components/page";
 import {
   Empty,
@@ -51,8 +51,8 @@ async function Voice({
 
   return (
     <>
-      <AgentSetupProgress agentId={id} current="voice" />
       <PageBody>
+        <GetOnlineHint agentId={id} part="voice" />
         {spec ? (
           <VoiceForm
             agentId={id}

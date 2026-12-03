@@ -13,11 +13,12 @@ Language: the call's state (voice/flow.py) says which language the call is in; a
 STT and the TTS switches each to it before the next frame reaches them (tests/test_language.py).
 
 Speech delivery: SpokenText keeps stage directions and markup out of what's said; the TTS says the spec's
-pronunciations (tests/test_speech.py).
+pronunciations. Listening sounds (backchannels), caller pace matching and the barge-in note were removed
+from the pipeline: the spec's `backchannel` and `match_caller_pace` settings are accepted and ignored.
 
-Clarification (new_features.md Part 4): the ContextBuilder judges each turn for clarity (based on STT
-confidence) and notes unclear words for that reply; after UNDERSTANDING_LIMIT unclear turns in a row
-the agent stops asking (tests/test_clarify.py).
+Clarification (new_features.md Part 4): the "heard" CallReporter keeps each caller turn's words with the
+STT's confidence; the ContextBuilder judges each turn for clarity and notes unclear words for that reply;
+after UNDERSTANDING_LIMIT unclear turns in a row the agent stops asking (tests/test_clarify.py).
 """
 
 import asyncio
@@ -45,6 +46,7 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     TTSSpeakFrame,
     TTSUpdateSettingsFrame,
+    UserStoppedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
@@ -65,9 +67,10 @@ from pipecat.services.tts_service import TTSService
 from pipecat.transcriptions.language import Language
 from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
+from pipecat.utils.types import NOT_GIVEN
 from websockets.protocol import State
 
-from voice.context import build_context, build_system_prompt
+from voice.context import build_context, build_system_prompt, latest_turn_size
 from voice.flow import LANGUAGES, CallFlow
 from voice.llm import GemmaLLMService
 from voice.metrics import LatencyObserver, SmartTurnCompleteFrame, TurnCompleteTraceFrame
@@ -76,6 +79,7 @@ from voice.sonex import SonexSTTService
 from voice.speech import (
     SpokenText,
     clarity,
+    heard_words,
     pronunciation_transform,
     unclear,
 )
@@ -86,8 +90,9 @@ OPENING_WORDS, OPENINGS_KEPT = 3, 3  # the agent's last 3 replies' first 3 words
 # step's way out (its fallback, else its escalation), or says plainly it can't hear the caller.
 UNDERSTANDING_LIMIT = 3
 
-# The system/current turn are never trimmed. Older history is limited to a small fraction of the model's
-# available context. Durable facts already live in state.collected and the current node prompt.
+# For speed: a small fraction of the model's available context. Older history goes first (what matters from
+# it is already in state.collected), then business facts, then the latest turn is shortened. The rest of the
+# system prompt is never trimmed, even if it's over the budget by itself (voice/context.py).
 CONTEXT_BUDGET_CHARS = 32_000
 
 # The founder's turn settings. VAD stop_secs trades speed for cutting callers off: Smart Turn doesn't know
@@ -239,9 +244,7 @@ class SmartTurnDone(TurnAnalyzerUserTurnStopStrategy):
     async def _release_final_after_grace(self):
         try:
             started = (
-                self._continuation_started_at
-                if self._continuation_started_at is not None
-                else self._clock()
+                self._continuation_started_at if self._continuation_started_at is not None else self._clock()
             )
             latest = (
                 self._latest_continuation_audio_at
@@ -385,9 +388,7 @@ def make_llm() -> LLMService:
     # GemmaLLMService: Sarvam, plus function calls Gemma sometimes writes as text (voice/llm.py).
     return GemmaLLMService(
         api_key=os.environ["SARVAM_API_KEY"],
-        settings=SarvamLLMService.Settings(
-            model=os.getenv("SARVAM_LLM_MODEL", "gemma4")
-        ),
+        settings=SarvamLLMService.Settings(model=os.getenv("SARVAM_LLM_MODEL", "gemma4")),
     )
 
 
@@ -423,7 +424,7 @@ class LanguageSync(FrameProcessor):
 
 class ContextBuilder(FrameProcessor):
     """Rebuilds the context before every LLM call: the system prompt for the call's current step, then
-    history trimmed to the budget (voice/context.py)."""
+    history, trimmed to the budget (voice/context.py)."""
 
     def __init__(self, call: CallFlow, budget: int = CONTEXT_BUDGET_CHARS):
         super().__init__()
@@ -465,6 +466,7 @@ class ContextBuilder(FrameProcessor):
         if isinstance(frame, LLMContextFrame) and self._call.state.node:
             call, state = self._call, self._call.state
             self._judge_turn()
+            history = [m for m in frame.context.messages if isinstance(m, dict)]
             system = build_system_prompt(
                 call.spec,
                 call.facts,
@@ -473,17 +475,24 @@ class ContextBuilder(FrameProcessor):
                 state.language,
                 chosen=bool(state.selected_language),
                 openings=state.openings,
-                barged_in=state.barged_in,
-                pace=state.pace,
                 heard=[(word, unclear(confidence)) for word, confidence in state.heard],
                 clarity=state.clarity,
                 unclear_turns=state.unclear_turns,
                 handoff=call.handoff_status(),
                 time_left=state.time_warning,
+                transfer_failed=state.transfer_failed_note,
+                tool_outcome=state.tool_outcome,
+                tool_read=state.tool_read,
+                tool_pending=state.tool_pending,
+                limit=self._budget - latest_turn_size(history),
             )
             state.time_warning = None  # said in this reply (voice/ending.py)
-            history = [m for m in frame.context.messages if isinstance(m, dict)]
+            state.tool_outcome = False  # likewise (voice/flow.py, a tool step)
+            state.transfer_failed_note = False  # likewise (voice/flow.py, resumed_node)
             frame.context.set_messages(build_context(system, history, self._budget))
+            # The model can't answer in words before the step's tool has run (voice/flow.py, tool_pending).
+            tool_pending = state.tool_pending and call.spec.tool(state.tool_pending)
+            frame.context.set_tool_choice("required" if tool_pending else NOT_GIVEN)
         await self.push_frame(frame, direction)
 
 
@@ -491,14 +500,26 @@ class CallReporter(FrameProcessor):
     """Reports the conversation as call events. After speech-to-text it reports what the caller said
     (final transcripts, or text typed in the test console); after the TTS, each sentence the agent says,
     as it goes to the voice. One event stream for both modes, independent of when the browser listens.
-    After speech-to-text it also reports a language switch the STT couldn't make. After the TTS it keeps the
-    first words of each reply in the call's state (`openings`), so the next one can start differently."""
+    After speech-to-text it also reports a language switch the STT couldn't make, and keeps each caller
+    turn's words as heard, with the STT's confidence where it gives one (`heard`, counted by `heard_turns`),
+    for the ContextBuilder's clarity check. A turn's words are kept from its first final transcript after
+    the last turn ended (the user aggregator's UserStoppedSpeakingFrame, coming back up), so a transcript
+    that ends the turn before that frame arrives is kept whole. After the TTS it keeps the first words of
+    each reply in the call's state (`openings`), so the next one can start differently."""
 
     def __init__(self, call: CallFlow, reports: Literal["heard", "said"]):
         super().__init__()
         self._call = call
         self._reports = reports
         self._reply_started = False
+        self._new_turn = True  # the next final transcript starts the caller's next turn
+
+    def _keep_heard(self, frame: TranscriptionFrame):
+        state = self._call.state
+        if self._new_turn:
+            self._new_turn = False
+            state.heard, state.heard_turns = [], state.heard_turns + 1
+        state.heard = [*state.heard, *(heard_words(frame) or [(w, None) for w in frame.text.split()])]
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -508,6 +529,8 @@ class CallReporter(FrameProcessor):
         if self._reports == "heard" and isinstance(frame, TranscriptionFrame | RTVISendTextFrame):
             if frame.text.strip():
                 self._call.emit("heard", text=frame.text.strip())
+                if isinstance(frame, TranscriptionFrame):
+                    self._keep_heard(frame)
         elif self._reports == "said" and type(frame) is AggregatedTextFrame and frame.text.strip():
             self._call.emit("said", text=frame.text.strip())  # once per sentence; TTSTextFrames follow it
             if self._reply_started:
@@ -516,6 +539,8 @@ class CallReporter(FrameProcessor):
                 self._call.state.openings = [*self._call.state.openings, opening][-OPENINGS_KEPT:]
         elif isinstance(frame, LLMFullResponseStartFrame):
             self._reply_started = True
+        elif isinstance(frame, UserStoppedSpeakingFrame):
+            self._new_turn = True
         await self.push_frame(frame, direction)
 
 
@@ -545,6 +570,9 @@ def build_pipeline(
     language = LANGUAGES[call.state.language]
     stt = stt or make_stt(language, others(call.state.language))
     llm = llm or make_llm()
+    if isinstance(llm, GemmaLLMService):
+        llm.on_failure = call.llm_failed  # a failed or empty reply is said and recorded, never silence
+        call.reply_spoke = lambda: llm.spoke  # end_call says a goodbye only if the reply didn't
     if tts is None:
         tts = make_tts(call.spec.voice, language)
     speech = call.spec.effective_speech

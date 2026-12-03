@@ -17,8 +17,7 @@ from pipecat.processors.frame_processor import FrameDirection
 from pipecat.tests.utils import SleepFrame, run_test
 from pipecat.utils.time import time_now_iso8601
 
-from tests.fakes import SPEC, with_handoff
-from tests.test_speech import ChunkLLM, build, said
+from tests.fakes import SPEC, ChunkLLM, build, said, with_handoff
 from voice.context import build_system_prompt
 from voice.pipeline import UNDERSTANDING_LIMIT, TurnCommitElevenLabsSTT
 from voice.prompts import RECOVERY_RULES, STUCK_PLAIN
@@ -214,7 +213,7 @@ async def test_a_barge_in_turn_replaces_what_was_heard_before():
         BotStoppedSpeakingFrame(),
     ]
     await run_test(built.pipeline, frames_to_send=frames)
-    assert call.state.barged_in and call.state.heard == CLEAR
+    assert call.state.heard == CLEAR  # the barge-in flag (barged_in) was removed with CallerTurns
     assert "could hardly make out" in systems(llm)[0] and "Speech recognition" not in systems(llm)[1]
 
 

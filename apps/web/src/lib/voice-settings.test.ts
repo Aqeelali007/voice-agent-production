@@ -107,30 +107,72 @@ describe("each voice settings tab saves only its own part", () => {
     handoff: { ...DEFAULT_HANDOFF, team: "  ", destination: " +910000000000 " },
   } as Parameters<typeof settingsToSave>[1];
 
-  test("the Voice tab leaves the call limit and handoff out, so the server keeps them", () => {
-    const sent = settingsToSave("voice", saved);
-    expect(sent).not.toHaveProperty("call_limit");
-    expect(sent).not.toHaveProperty("handoff");
-    expect(sent.voice).toEqual(v3);
-    expect(sent.speech.match_caller_pace).toBe(true);
-    expect(sent.speech.honorific).toBe("అండి");
-    expect(sent.speech.pronunciations).toEqual([
-      { word: "Smile", say_as: "smyle" },
-    ]);
+  test("nothing changed: nothing is sent, so the server keeps everything", () => {
+    expect(settingsToSave("voice", saved, saved)).toEqual({});
+    expect(settingsToSave("calls", saved, saved)).toEqual({});
   });
 
-  test("the Settings tab sends its call settings and the voice settings unchanged", () => {
-    const sent = settingsToSave("calls", saved);
-    expect(sent).toMatchObject({
-      languages: saved.languages,
-      voice: saved.voice,
-      call_limit: { max_seconds: 300, warn_seconds: 240 },
-      handoff: { team: undefined, destination: "+910000000000" },
+  test("the Voice tab sends only its changed sections, never the call limit or handoff", () => {
+    const changed = {
+      ...saved,
+      speech: { ...saved.speech, honorific: "గారు" },
+      callLimit: null,
+      handoff: DEFAULT_HANDOFF,
+    };
+    expect(settingsToSave("voice", changed, saved)).toEqual({
+      speech: {
+        honorific: "గారు",
+        pronunciations: [{ word: "Smile", say_as: "smyle" }],
+      },
     });
-    expect(sent.speech.match_caller_pace).toBe(true);
-    expect(settingsToSave("calls", { ...saved, callLimit: null })).toHaveProperty(
-      "call_limit",
-      null,
+    const sent = settingsToSave(
+      "voice",
+      { ...saved, voice: { ...v3, speed: 1.2 } },
+      saved,
     );
+    expect(sent).toEqual({ voice: { ...v3, speed: 1.2 } });
+  });
+
+  test("speech is sent as the Voice tab edits it: trimmed, empty rows dropped, nothing it doesn't show", () => {
+    const sent = settingsToSave("voice", saved, {
+      ...saved,
+      speech: DEFAULT_SPEECH,
+    });
+    expect(sent).toEqual({
+      speech: {
+        honorific: "అండి",
+        pronunciations: [{ word: "Smile", say_as: "smyle" }],
+      },
+    });
+    // Only blank rows or spaces differ: not a change.
+    expect(
+      settingsToSave("voice", saved, {
+        ...saved,
+        speech: {
+          ...saved.speech,
+          honorific: "అండి",
+          pronunciations: [{ word: "Smile", say_as: "smyle" }],
+        },
+      }),
+    ).toEqual({});
+  });
+
+  test("the Settings tab sends only its changed call settings, never the voice", () => {
+    const changed = {
+      ...saved,
+      languages: { ...saved.languages, auto_detect: true },
+      handoff: { ...saved.handoff, max_wait_secs: 90 },
+    };
+    expect(settingsToSave("calls", changed, saved)).toEqual({
+      handoff: {
+        ...saved.handoff,
+        max_wait_secs: 90,
+        team: undefined,
+        destination: "+910000000000",
+      },
+    });
+    expect(
+      settingsToSave("calls", { ...saved, callLimit: null }, saved),
+    ).toEqual({ call_limit: null });
   });
 });

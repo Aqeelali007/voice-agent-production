@@ -3,8 +3,15 @@
 import { refresh } from "next/cache";
 import { z } from "zod";
 
-import { connectTools } from "@/server/agents/tools";
+import {
+  attachIntegration,
+  connectTools,
+  mapToolsToNative,
+  setIntegrationActions,
+} from "@/server/agents/tools";
 import { requireOrg } from "@/server/tenancy";
+
+const Id = z.uuid();
 
 /** Saves which integration each tool calls; the server checks they're this workspace's own. */
 export async function connectToolsAction(
@@ -17,4 +24,72 @@ export async function connectToolsAction(
   const result = await connectTools(scope, id.data, connections);
   refresh();
   return result;
+}
+
+/** Turns a connected service's actions on or off for this agent's draft (all on = the default). */
+export async function setServiceActionsAction(
+  agentId: string,
+  integrationId: string,
+  actionIds: string[],
+): Promise<{ error?: string }> {
+  const agent = Id.safeParse(agentId);
+  const connection = Id.safeParse(integrationId);
+  if (!agent.success || !connection.success)
+    return { error: "This agent doesn't exist." };
+  const result = await setIntegrationActions(
+    await requireOrg(),
+    agent.data,
+    connection.data,
+    actionIds,
+  );
+  refresh();
+  return "error" in result ? { error: result.error } : {};
+}
+
+/** Adds an already connected service, with all its actions, to this agent's draft. */
+export async function attachServiceAction(
+  agentId: string,
+  integrationId: string,
+): Promise<{ error?: string }> {
+  const agent = Id.safeParse(agentId);
+  const connection = Id.safeParse(integrationId);
+  if (!agent.success || !connection.success)
+    return { error: "This agent doesn't exist." };
+  const result = await attachIntegration(
+    await requireOrg(),
+    agent.data,
+    connection.data,
+  );
+  refresh();
+  return "error" in result && result.error ? { error: result.error } : {};
+}
+
+const Mappings = z
+  .array(
+    z.strictObject({
+      toolId: z.string().min(1).max(100),
+      connectionId: z.uuid(),
+      actionId: z.string().min(1).max(100),
+    }),
+  )
+  .max(50);
+
+/** Makes generic tools the connected service's own actions (the founder's picks, or every clear match). */
+export async function mapToolsAction(
+  agentId: string,
+  picks?: unknown,
+): Promise<{ error?: string; mapped?: number }> {
+  const agent = Id.safeParse(agentId);
+  const chosen = picks === undefined ? undefined : Mappings.safeParse(picks);
+  if (!agent.success || (chosen && !chosen.success))
+    return { error: "This agent doesn't exist." };
+  const result = await mapToolsToNative(
+    await requireOrg(),
+    agent.data,
+    chosen?.data,
+  );
+  refresh();
+  return "error" in result && result.error
+    ? { error: result.error }
+    : { mapped: result.mapped };
 }

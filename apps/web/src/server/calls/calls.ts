@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -19,7 +19,16 @@ import {
   callsWhere,
   LANGUAGE_CODE,
 } from "@/server/calls/filters";
-import type { Session } from "@/server/runtime/session";
+import { phoneSessionSeconds, type Session } from "@/server/runtime/session";
+import {
+  chargeCallMinutes,
+  connectionFromReport,
+} from "@/server/telephony/call-minutes";
+import {
+  settled,
+  type TransferRecord,
+  withTransferOutcome,
+} from "@/server/telephony/transfer-record";
 import { type OrgScope, withOrg } from "@/server/tenancy";
 import { purgeExpiredCalls } from "@/server/workspace";
 
@@ -29,7 +38,10 @@ import { purgeExpiredCalls } from "@/server/workspace";
 const MOST = 5000; // events or turns one call may report
 
 /** What the runtime reports; checked, since it crosses a service boundary. */
-export const CallStart = z.object({ mode: z.enum(["voice", "text"]) });
+export const CallStart = z.object({
+  mode: z.enum(["voice", "text"]),
+  channel: z.enum(["browser", "phone"]).optional(), // checked against the token's, which decides
+});
 export const CallEnd = z.object({
   status: z.enum(["ended", "failed"]),
   language: z.string().regex(LANGUAGE_CODE).nullable(),
@@ -80,16 +92,27 @@ export const CallEnd = z.object({
     )
     .max(MOST),
   failure_reason: z.string().max(2000).nullable(),
+  // Phone sessions only: how long this one was connected, in case its start report was lost. No session can report
+  // after its token expires, so it's never longer than the longest token.
+  connected_seconds: z.number().min(0).max(phoneSessionSeconds()).optional(),
 });
 
 /**
- * The call starts: its row, once. The session is the call. Returns when it started (on a reconnect, the first
- * connection's), so the runtime's time limit isn't started afresh; undefined if it isn't this workspace's.
+ * The call starts: its row, once. The session is the call. Returns when its time limit starts, so the runtime's
+ * limit isn't started afresh on a reconnect: a browser call's start; a phone call's first connection (never its
+ * placing, which includes the ringing); undefined if it isn't this workspace's, or it's a phone call that's no longer
+ * in progress (a late report never adds a connection); null, with nothing recorded, when the runtime's channel isn't
+ * the token's (a phone token must say "phone"). A phone call is marked connected, so a retried answer no longer
+ * hands out a new token for it. The later session of a transferred call leaves a missing connection to the first
+ * one's end report, if that can still come (connectionFromReport); until then its limit counts from the transfer's
+ * request.
  */
-export function startCall(
+export async function startCall(
   session: Session,
-  { mode }: z.infer<typeof CallStart>,
+  { mode, channel }: z.infer<typeof CallStart>,
 ) {
+  const own = session.channel ?? "browser";
+  if ((channel ?? "browser") !== own) return null;
   return withOrg(session.org, async (tx) => {
     await tx
       .insert(calls)
@@ -98,40 +121,202 @@ export function startCall(
         organizationId: session.org,
         agentId: session.agent,
         versionId: session.version,
-        // shortcut: every session is a browser test call until the phone line (9.3) brings its own channel.
-        channel: "browser",
+        channel: own,
         mode,
-        userId: session.user,
+        userId: own === "phone" ? null : session.user, // a phone call's row came from its answer
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing(); // a phone call's row, or a reconnect's: the call already started
     const [row] = await tx
-      .select({ startedAt: calls.startedAt })
+      .select({
+        startedAt: calls.startedAt,
+        connectedAt: calls.connectedAt,
+        status: calls.status,
+        transfer: calls.transfer,
+      })
       .from(calls)
-      .where(eq(calls.id, session.sid));
+      .where(eq(calls.id, session.sid))
+      .for("update"); // so a phone call can't finish between this check and the update
+    if (own === "phone") {
+      if (row?.status !== "in_progress") return undefined;
+      const transfer = row.transfer as TransferRecord | null;
+      // A placed call's row is made when it's placed, so its startedAt includes the ringing: the limit counts from
+      // the connection. A later session that can't know it (the first session's report is pending, or lost) uses the
+      // transfer's request, which the first session made while connected: never before it, so never early.
+      const first =
+        row.connectedAt ??
+        (session.resume && transfer ? new Date(transfer.started_at) : null);
+      const [saved] =
+        !session.resume || transfer?.first_reported
+          ? await tx
+              .update(calls)
+              .set({ connectedAt: sql`coalesce(${calls.connectedAt}, now())` })
+              .where(eq(calls.id, session.sid))
+              .returning({ connectedAt: calls.connectedAt })
+          : [];
+      return first ?? saved?.connectedAt ?? new Date();
+    }
     return row?.startedAt;
   });
 }
 
-/** The call ends with what happened in it; false if it wasn't in progress. */
+/**
+ * The call ends with what happened in it; false if it wasn't in progress, or this session already reported. A
+ * phone call Vobiz already reported hung up still takes the runtime's report, once.
+ *
+ * A phone call that started a transfer (telephony/transfer.ts) can have two sessions: the first, until the transfer,
+ * and, when the transfer failed, the agent's again (its token says `resume`). Their reports are kept in that order
+ * whichever arrives first, each once; the later session says how the call ended. While a person has the call, is
+ * being dialled, or the agent has it back, the first session's report doesn't end it: Vobiz's hangup callback, or
+ * the later session's report, does.
+ *
+ * If a phone call's start report was lost, its connection is worked out from the report's connected_seconds
+ * (connectionFromReport). A call that already ended uncharged is then charged, up to that end, which never moves.
+ * If it wasn't, a phone call that never started a transfer ends at the earlier of now and its connection plus
+ * connected_seconds, so a late report doesn't add time. A transfer still dialing past its deadline has failed.
+ */
 export async function endCall(session: Session, end: z.infer<typeof CallEnd>) {
-  const [row] = await withOrg(session.org, (tx) =>
-    tx
-      .update(calls)
-      .set({
-        status: end.status,
-        endedAt: new Date(),
-        language: end.language,
-        outcome: end.outcome,
-        collected: end.collected,
-        events: end.events as CallEvent[],
-        latency: end.latency,
-        failureReason: end.failure_reason,
+  const ended = await withOrg(session.org, async (tx) => {
+    const [row] = await tx
+      .select({
+        status: calls.status,
+        channel: calls.channel,
+        startedAt: calls.startedAt,
+        connectedAt: calls.connectedAt,
+        endedAt: calls.endedAt,
+        collected: calls.collected,
+        events: calls.events,
+        latency: calls.latency,
+        transfer: calls.transfer,
       })
-      .where(and(eq(calls.id, session.sid), eq(calls.status, "in_progress")))
-      .returning({ id: calls.id }),
-  );
-  if (row) await purgeExpiredCalls(session.org); // the workspace's retention, as calls come in
-  return Boolean(row);
+      .from(calls)
+      .where(eq(calls.id, session.sid))
+      .for("update");
+    if (!row) return false;
+    const live = row.status === "in_progress";
+    const saved = row.transfer as TransferRecord | null;
+    const transfer = saved && settled(saved); // one still dialing past its deadline has failed (saved with the report)
+    const events = end.events as CallEvent[];
+    const said = { language: end.language, failureReason: end.failure_reason };
+    const now = new Date();
+    // A live phone call's first session, with no transfer ever, was connected for connected_seconds from its
+    // recorded connection (saved after the real one, so never before the real end): the call ended by then, whatever
+    // delay the report had. A connected call lasted some time, so it never counts as zero.
+    const connected =
+      live &&
+      !saved &&
+      !session.resume &&
+      row.channel === "phone" &&
+      session.channel === "phone" &&
+      row.connectedAt &&
+      end.connected_seconds !== undefined &&
+      end.connected_seconds >= 0 &&
+      Number.isFinite(end.connected_seconds)
+        ? row.connectedAt.getTime() +
+          Math.max(1, Math.floor(end.connected_seconds * 1000))
+        : Infinity;
+    const ending = {
+      status: end.status,
+      // A call that already ended keeps its end: with no connection recorded, it's what it may still be charged to.
+      endedAt:
+        (!live && row.endedAt) || new Date(Math.min(now.getTime(), connected)),
+      outcome: end.outcome,
+    };
+    /** When the call connected, if its start report was lost and this report says. */
+    const lostConnection = async () => {
+      if (
+        row.connectedAt ||
+        end.connected_seconds === undefined ||
+        row.channel !== "phone" ||
+        session.channel !== "phone"
+      )
+        return null;
+      const [version] = await tx
+        .select({ spec: agentVersions.spec })
+        .from(agentVersions)
+        .where(eq(agentVersions.id, session.version));
+      const lasts = phoneSessionSeconds(version?.spec?.call_limit?.max_seconds);
+      return connectionFromReport(end.connected_seconds, {
+        startedAt: row.startedAt,
+        endedAt: ending.endedAt,
+        transfer,
+        tokenAt: (session.exp - lasts + 1) * 1000, // exp is in whole seconds, rounded down
+        later: session.resume !== undefined,
+      });
+    };
+    // The call is finalised here when this report moves it out of in_progress (else Vobiz's hangup did, and
+    // charged it, unless its connection is only known now): its minutes are charged then, once, in the same
+    // transaction.
+    const update = async (set: Partial<typeof calls.$inferInsert>) => {
+      const found = await lostConnection();
+      await tx
+        .update(calls)
+        .set(found ? { ...set, connectedAt: found } : set)
+        .where(eq(calls.id, session.sid));
+      if (live ? set.status : found)
+        await chargeCallMinutes(
+          tx,
+          session.org,
+          {
+            id: session.sid,
+            channel: row.channel,
+            connectedAt: row.connectedAt ?? found,
+          },
+          ending.endedAt,
+        );
+    };
+
+    if (session.resume === "transfer_failed") {
+      // The later session. If the first hasn't reported yet, its report goes in front when it does.
+      if (!transfer?.resumed || transfer.merged) return false;
+      await update({
+        ...said,
+        ...ending,
+        collected: { ...row.collected, ...end.collected },
+        events: [...(row.events ?? []), ...events],
+        latency: [...(row.latency ?? []), ...end.latency],
+        transfer: { ...transfer, merged: true },
+      });
+      return true;
+    }
+    if (transfer && row.channel === "phone") {
+      // The first session of a call that started a transfer.
+      if (transfer.first_reported) return false;
+      const later = transfer.merged; // the agent's later session reported first
+      const handedOn =
+        transfer.state === "dialing" ||
+        transfer.state === "answered" ||
+        Boolean(transfer.resumed);
+      await update({
+        ...(later ? {} : said),
+        ...(handedOn ? (later ? {} : { outcome: end.outcome }) : ending),
+        collected: later
+          ? { ...end.collected, ...row.collected }
+          : end.collected,
+        events: [
+          ...withTransferOutcome(events, transfer),
+          ...(later ? (row.events ?? []) : []),
+        ],
+        latency: [...end.latency, ...(later ? (row.latency ?? []) : [])],
+        transfer: { ...transfer, first_reported: true },
+      });
+      return true;
+    }
+    if (
+      row.status !== "in_progress" &&
+      !(row.channel === "phone" && row.events === null)
+    )
+      return false;
+    await update({
+      ...said,
+      ...ending,
+      collected: end.collected,
+      events,
+      latency: end.latency,
+    });
+    return true;
+  });
+  if (ended) await purgeExpiredCalls(session.org); // the workspace's retention, as calls come in
+  return ended;
 }
 
 /**

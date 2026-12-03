@@ -30,7 +30,7 @@ export function RetentionForm({ days }: { days: number | null }) {
       }}
       className="flex flex-col gap-3"
     >
-      <div className="w-56">
+      <div className="w-full max-w-sm">
         <FormField
           id="days"
           label="Keep call records for"

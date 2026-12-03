@@ -5,12 +5,19 @@ step's run_<tool>, one function per branch, and its next, fallback and escalatio
 node is made when the call reaches it, so retries can be counted. The context builder (voice/context.py)
 writes what the LLM sees at each step; Flows registers the step's functions and moves between steps.
 
-- call_start passes straight on. greeting, error_handling (with a line) and call_ending speak their line
-  word for word; greeting and error_handling then move on, call_ending ends the call.
+- call_start passes straight on. greeting and error_handling (with a line) speak it word for word, then
+  move on. call_ending is the agent's own turn: it asks if there's anything else, says its closing line in
+  the call's language (the step's line is only the meaning), then calls end_call, which ends the call
+  once that line has gone to the voice (the "ended" event comes after the "said" closing). After a tool
+  step the next reply tells the caller the result first (`tool_outcome`).
 - human_handoff (voice/handoff.py): while a person can be offered, the agent asks the caller and, if they
   agree, calls transfer_to_person; otherwise it offers the handoff's fallback. Either way it can end the call
   (end_call). Its line is said only after a transfer worked, so the caller is never told of one that didn't
   happen.
+- end_call at every other step too (except a tool step whose tool hasn't run), for a caller who wants to
+  finish before the flow's ending: one closing (the model's, or the default line if its reply said nothing),
+  then the call ends with no outcome and no "ended" event, as the caller ending it. Refused while a write or a
+  transfer is under way, and after a write until the caller speaks again.
 - transfer_to_person, at every step while handoff is enabled: stops the agent speaking, builds the summary
   from the call so far, and runs the transfer seam; outside the team's hours it attempts nothing.
 - The call ends once (`end`): the first of the flow's ending, a transfer, the time limit (voice/ending.py)
@@ -32,7 +39,6 @@ Call events (`CallFlow.events`, sent live to the dashboard's test console by voi
   handoff_succeeded {team}           the transfer seam reported success
   handoff_failed {reason}            it didn't: the agent says so and offers the fallback
   time_warning {seconds_left}        the caller was warned that the call's time limit is near
-  backchannel {text, language}       a listening sound played while the caller spoke (voice/speech.py)
   clarification {kind}               the agent was told to ask about an unclear turn: "partial" (only the
                                      unclear words) or "repeat" (all of it) (voice/pipeline.py)
   not_understood {turns}             that many turns in a row hardly heard (once, at the limit): the agent
@@ -40,7 +46,9 @@ Call events (`CallFlow.events`, sent live to the dashboard's test console by voi
                                      hear the caller
 """
 
+import json
 import time
+import uuid
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -53,11 +61,24 @@ from pipecat.processors.frame_processor import FrameDirection
 from pipecat.transcriptions.language import Language
 
 from voice import handoff as handoffs
-from voice.context import BRANCHING, COLLECTS, USES_TOOL, alternative, function_name, way_out
-from voice.prompts import DEFAULT_LINES, LANGUAGE_NAMES
+from voice.context import (
+    BRANCHING,
+    COLLECTS,
+    RUNTIME_FIELDS,  # set by trusted code only: not in a tool's function schema, dropped from its args
+    USES_TOOL,
+    alternative,
+    assigned_tools,
+    function_name,
+    is_read,
+    jump_name,
+    jump_steps,
+    transfer_failed_line,
+    way_out,
+)
+from voice.prompts import DEFAULT_LINES, LANGUAGE_NAMES, LLM_FALLBACK
 from voice.spec import AgentSpec, WorkflowEdge, WorkflowNode
 
-SPOKEN = {"greeting", "error_handling", "call_ending"}  # their `say` is said word for word
+SPOKEN = {"greeting", "error_handling"}  # their `say` is said word for word
 LANGUAGES = {"te-IN": Language.TE_IN, "hi-IN": Language.HI_IN, "en-IN": Language.EN_IN}
 NEXT_DESCRIPTIONS = {
     "confirmation": "Call when the caller confirms everything is right.",
@@ -67,7 +88,13 @@ NEXT_DESCRIPTIONS = {
 
 class Api(Protocol):
     async def search(self, query: str) -> dict[str, Any]: ...
-    async def run_tool(self, tool_id: str, tool_input: dict[str, Any]) -> dict[str, Any]: ...
+    async def run_tool(
+        self,
+        tool_id: str,
+        tool_input: dict[str, Any],
+        attempt_key: str,
+        confirmation: str | None = None,
+    ) -> dict[str, Any]: ...
 
 
 @dataclass
@@ -84,11 +111,14 @@ class CallState:
     outcome: str | None = None  # "ended", "handoff" or "time_limit"; None: the caller left
     handoff_failed: bool = False  # a transfer was tried on this call and didn't go through
     time_warning: int | None = None  # seconds left: the next reply warns the caller (voice/ending.py)
-    # For the next reply's prompt (voice/speech.py, voice/context.py):
+    tool_outcome: bool = False  # a tool step just ran: the next reply tells the caller what it did first
+    tool_read: bool = False  # that tool only looked something up (context.is_read): not a booking outcome
+    tool_pending: str | None = None  # a tool step's tool, until it has run: nothing may be called done
+    transfer_failed_note: bool = False  # the next reply says a transfer didn't go through (resumed_node)
+    # For the next reply's prompt (voice/pipeline.py, CallReporter "said"; voice/context.py):
     openings: list[str] = field(default_factory=list)  # the first words of the agent's last replies
-    barged_in: bool = False  # the caller's current turn began by interrupting the agent
-    pace: str | None = None  # the caller's pace as a prompt hint (prompts.PACE_HINTS)
-    # How clearly the caller was heard (voice/speech.py, heard_words; voice/pipeline.py, ContextBuilder):
+    # How clearly the caller was heard: kept by the "heard" CallReporter (voice/pipeline.py) with
+    # voice/speech.py's heard_words, judged by the ContextBuilder:
     heard: list[tuple[str, float | None]] = field(default_factory=list)  # the turn's words and confidence
     heard_turns: int = 0  # caller turns heard so far
     clarity: str | None = None  # the reply's note: "partial", "repeat", "stuck" (stop asking) or none
@@ -108,15 +138,24 @@ class CallFlow:
         api: Api,
         transfer: handoffs.Transfer | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        can_transfer: bool = True,  # False on a carrier with no transfer (VoiceLink): handoff counts as off
     ):
         self.spec = spec
+        self.can_transfer = can_transfer
         self.facts = facts
         self.api = api
         self.transfer = transfer or handoffs.NoTelephony()
         self.now = now
         self.state = CallState(primary_language=spec.languages.primary)
+        self._call_key = uuid.uuid4()  # namespace of this call's tool attempt keys
+        self._failures: Counter = Counter()  # (tool, input) -> retryable failures so far
+        self._proposals: dict[tuple[str, str], tuple[str, int]] = {}  # (tool, input) -> (id, heard_turns)
         self.events: list[dict[str, Any]] = []  # everything that happened, in order
         self.on_event: Callable[[dict[str, Any]], None] | None = None  # e.g. send it to the browser
+        self.reply_spoke: Callable[[], bool] = lambda: False  # did this reply say words (voice/pipeline.py)
+        self._acting = 0  # writes and transfers under way
+        self._wrote_at: int | None = None  # events so far when the last write returned
+        self._hung_up: NodeConfig | None = None  # the end the caller asked for: nothing moves on from it
 
     def emit(self, event_type: str, /, **data: Any) -> None:
         event = {"type": event_type, **data}
@@ -138,7 +177,7 @@ class CallFlow:
         """Whether a person can be offered now: "open"; "closed" outside the team's hours; "failed" after a
         transfer on this call didn't go through; "off" when handoff isn't set up or is switched off."""
         handoff = self.spec.handoff
-        if not handoff or not handoff.enabled:
+        if not handoff or not handoff.enabled or not self.can_transfer:
             return "off"
         if self.state.handoff_failed:
             return "failed"
@@ -153,8 +192,23 @@ class CallFlow:
         start = next(n for n in self.spec.workflow.nodes if n.type == "call_start")
         return self.enter(start.id, respond=False)
 
+    def resumed_node(self) -> NodeConfig:
+        """A phone call back with the agent after its transfer failed (voice/bot.py: the session's
+        `resume`). It's a new session of the same call, so the greeting isn't said again: the call goes on at
+        the step after it, no person is offered any more (handoff status "failed"), and the agent's first
+        reply tells the caller the transfer didn't go through and offers the fallback. The dashboard already
+        recorded the failure."""
+        self.state.handoff_failed = True
+        self.state.transfer_failed_note = True
+        node = next(n for n in self.spec.workflow.nodes if n.type == "call_start")
+        while node.type in ("call_start", "greeting") and (nxt := self._edge(node, "next")):
+            node = self.spec.node(nxt.target)
+        return self.enter(node.id)
+
     def enter(self, node_id: str, said: tuple[str, ...] = (), respond: bool = True) -> NodeConfig:
         """The Flows node for a step, with any lines still to be said first."""
+        if self._hung_up:  # another function of the same reply must not replace the hang-up
+            return self._hung_up
         node = self.spec.node(node_id)
         out_of_tries = (
             node.max_retries is not None
@@ -168,13 +222,8 @@ class CallFlow:
         nxt = self._edge(node, "next")
         if node.type == "call_start" and nxt:
             return self.enter(nxt.target, said, respond)
-        if node.type == "call_ending":
-            line = node.say or DEFAULT_LINES[node.type][self.state.language]
-            config = self._node(
-                node, [], [*self._speak([*said, line]), {"type": "end_conversation"}], respond=False
-            )
-            self.end("ended")
-            return config
+        if node.type == "call_ending":  # asks if there's more, closes, end_call
+            return self._node(node, [self._end_call_function()], self._speak(said), respond=True)
         if node.type == "human_handoff":  # the agent asks first, or offers the fallback (context.step_task)
             return self._node(node, [self._end_call_function()], self._speak(said), respond=True)
         if node.type in SPOKEN and node.say and nxt:
@@ -183,11 +232,33 @@ class CallFlow:
 
         return self._node(node, self._functions(node), self._speak(said), respond=respond)
 
+    @staticmethod
+    def _pends(node: WorkflowNode):
+        """A tool step must run its tool before anything is said as done; one that asks the caller itself
+        (`expects`) is left free to talk first."""
+        return node.type in USES_TOOL and node.tool and not node.expects
+
     def _node(
         self, node: WorkflowNode, functions: list, pre_actions: list[dict], respond: bool
     ) -> NodeConfig:
         self.state.node = node.id
+        pending = self._pends(node)  # a tool the spec lacks can't run: recorded as failed
+        self.state.tool_pending = node.tool if pending else None
+        if pending and not self.spec.tool(node.tool):
+            error = "The tool isn't set up."
+            self.emit("tool", tool=node.tool, name=node.tool, input={}, ok=False, error=error, ms=0)
         self.emit("step", id=node.id, name=node.name, kind=node.type)
+        return self._config(node, functions, pre_actions, respond)
+
+    def _stay(self, node: WorkflowNode) -> NodeConfig | None:
+        """A pending tool step whose tool ran but didn't move on: the caller speaks next, so the same step
+        again, now with end_call. Not an entry: no event, no visit."""
+        if not self._pends(node):
+            return None
+        return self._config(node, self._functions(node, ran=True), [], True)
+
+    @staticmethod
+    def _config(node: WorkflowNode, functions: list, pre_actions: list[dict], respond: bool) -> NodeConfig:
         return {
             "name": node.id,
             "task_messages": [],  # the context builder writes the step's task (voice/context.py)
@@ -196,7 +267,7 @@ class CallFlow:
             "respond_immediately": respond,
         }
 
-    def _final(self, lines, outcome: str) -> NodeConfig:
+    def _final(self, lines, outcome: str | None) -> NodeConfig:
         """Says the lines, then ends the call with `outcome` (unless its end was already decided)."""
         self.end(outcome)
         return {
@@ -216,7 +287,8 @@ class CallFlow:
 
     # --- a step's functions ---
 
-    def _functions(self, node: WorkflowNode) -> list[FlowsFunctionSchema]:
+    def _functions(self, node: WorkflowNode, ran: bool = False) -> list[FlowsFunctionSchema]:
+        """`ran`: a tool step's tool has run, so it's no longer pending."""
         edges = self.spec.edges_from(node.id)
         nxt = self._edge(node, "next")
         functions = []
@@ -227,14 +299,40 @@ class CallFlow:
         elif node.type in BRANCHING:
             functions += [self._go(e, f"Call when: {e.condition}.") for e in edges if e.kind == "branch"]
         elif nxt:
-            description = NEXT_DESCRIPTIONS.get(node.type, f"Call when this step (“{node.name}”) is done.")
+            description = NEXT_DESCRIPTIONS.get(
+                node.type,
+                f"Call when {nxt.condition}."
+                if nxt.condition
+                else f"Call when this step (“{node.name}”) is done.",
+            )
             functions.append(self._go(nxt, description))
         for e in edges:
             if e.kind == "fallback":
                 functions.append(self._go(e, f"Call when {e.condition or 'this step can’t be completed'}."))
             elif e.kind == "escalation":
                 functions.append(self._go(e, self._escalation_description(e)))
+        if node.type not in ("call_start", "call_ending", "human_handoff"):
+            functions += [self._assigned_function(t) for t in assigned_tools(self.spec, node)]
+            functions += [self._jump(step) for step, _ in jump_steps(self.spec, node)]
+        if ran or not (self._pends(node) and self.spec.tool(node.tool)):
+            functions.append(self._hang_up_function())
         return _unique_names(functions)
+
+    def _jump(self, step: WorkflowNode) -> FlowsFunctionSchema:
+        """Straight to a write step once the caller approved the read-back. It only moves: the step's
+        tool_pending makes the next output the tool call, and nothing is recorded or claimed here."""
+
+        async def handler(args, flow_manager):
+            return None, self.enter(step.id)
+
+        return FlowsFunctionSchema(
+            name=jump_name(step),
+            description=f"Call only right after the caller clearly said yes to your read-back of all the "
+            f"details for “{step.name}”.",
+            properties={},
+            required=[],
+            handler=handler,
+        )
 
     def _escalation_description(self, edge: WorkflowEdge) -> str:
         if self.handoff_status() != "open":  # the step it leads to offers the fallback (voice/context.py)
@@ -277,41 +375,123 @@ class CallFlow:
         )
 
     def _tool_function(self, node: WorkflowNode, tool, nxt: WorkflowEdge | None) -> FlowsFunctionSchema:
-        schema = tool.input_schema.model_dump()
-
         async def handler(args, flow_manager):
             exit_edge = self._way_out(node)
+            self.state.tool_pending = None
+            outcome = await self._run(tool, args)
+            if outcome.get("needs_confirmation"):
+                return self._ask(outcome), self._stay(node)
             self.state.tool_attempts[node.id] += 1
-            started = time.monotonic()
-            outcome = await self.api.run_tool(tool.id, args)
-            self.emit(
-                "tool",
-                tool=tool.id,
-                name=tool.name,
-                input=args,
-                ok=bool(outcome.get("ok")),
-                **(
-                    {"result": outcome.get("result")}
-                    if outcome.get("ok")
-                    else {"error": outcome.get("error")}
-                ),
-                ms=round((time.monotonic() - started) * 1000),
-            )
+            self.state.tool_read = is_read(tool)
             if outcome.get("ok"):
-                return {"result": outcome.get("result")}, (self.enter(nxt.target) if nxt else None)
+                self.state.tool_outcome = True  # the next reply tells the caller the result first
+                after = self.enter(nxt.target) if nxt else self._stay(node)
+                return {"result": outcome.get("result")}, after
             failure = {"error": outcome.get("error") or "The tool didn't work."}
-            if self.state.tool_attempts[node.id] <= (node.max_retries or 0):
+            if (
+                outcome.get("retryable") is not False
+                and tool.idempotency_mode != "application_key"
+                and self.state.tool_attempts[node.id] <= (node.max_retries or 0)
+            ):
                 return {**failure, "next": "Try once more."}, None
-            return failure, (self.enter(exit_edge.target) if exit_edge else None)
+            self.state.tool_outcome = True
+            if outcome.get("code") == "slot_unavailable":
+                return failure, self._stay(node)  # offer the open times it lists; a yes books again here
+            return failure, (self.enter(exit_edge.target) if exit_edge else self._stay(node))
 
+        return self._tool_schema(tool, handler, node.timeout_secs)
+
+    def _assigned_function(self, tool) -> FlowsFunctionSchema:
+        """A tool the owner assigned (Tools page), callable at every step: the call stays in the step."""
+
+        async def handler(args, flow_manager):
+            outcome = await self._run(tool, args)
+            if outcome.get("needs_confirmation"):
+                return self._ask(outcome), None
+            if outcome.get("ok"):
+                return {"ok": True, "result": outcome.get("result")}, None
+            return {"ok": False, "error": outcome.get("error") or "The tool didn't work."}, None
+
+        return self._tool_schema(tool, handler, None)
+
+    def _tool_schema(self, tool, handler, timeout_secs) -> FlowsFunctionSchema:
+        schema = tool.input_schema.model_dump()
+        properties = {k: v for k, v in schema.get("properties", {}).items() if k not in RUNTIME_FIELDS}
+        description = (
+            f"{tool.description} When to use: {tool.trigger_guidance}"
+            if tool.trigger_guidance
+            else tool.description
+        )
+        # Dates and times are the business's, resolved from today's date in the prompt.
+        if "timeZone" in properties:
+            zone = self.spec.handoff.timezone if self.spec.handoff else "Asia/Kolkata"
+            description += (
+                f" Times are in the {zone} time zone: pass timeZone {zone} and startAt/endAt as local time in"
+                f" {zone} without Z or offset; dates start from today's date."
+            )
         return FlowsFunctionSchema(
             name=f"run_{tool.id}"[:64],
-            description=tool.description,
-            properties=schema.get("properties", {}),
-            required=schema.get("required", []),
+            description=description,
+            properties=properties,
+            required=[r for r in schema.get("required", []) if r not in RUNTIME_FIELDS],
             handler=handler,
-            timeout_secs=node.timeout_secs,
+            timeout_secs=timeout_secs,
         )
+
+    # Idempotency across model retries: the attempt key is derived from (call, tool, canonical input), so the
+    # same call with the same input returns the stored result instead of writing twice. Only a failure the
+    # server says is retryable moves the key on, so a retry after one is a new attempt.
+    # Caller consent (caller_confirmation tools; the server enforces it, see integrations/confirmation.ts):
+    # the first call returns needs_confirmation and a proposal id, which only this trusted code keeps. It
+    # sends caller_confirmed + that id on a retry of the SAME input once a NEW caller turn was heard since
+    # the proposal came back. The model never sees the id and has no field to set the flag.
+    async def _run(self, tool, args: dict[str, Any]) -> dict[str, Any]:
+        args = {k: v for k, v in args.items() if k not in RUNTIME_FIELDS}
+        ident = (tool.id, json.dumps(args, sort_keys=True, separators=(",", ":"), default=str))
+        confirmation = None
+        proposal = self._proposals.pop(ident, None)
+        if proposal and self.state.heard_turns > proposal[1]:
+            confirmation = proposal[0]
+        attempt = uuid.uuid5(self._call_key, "|".join((*ident, str(self._failures[ident]))))
+        started = time.monotonic()
+        write = not is_read(tool)
+        self._acting += write
+        try:
+            outcome = await self.api.run_tool(tool.id, args, str(attempt), confirmation)
+        except Exception as error:  # recorded with its kind only (never the message: it could hold a request)
+            outcome = {"ok": False, "retryable": False, "error": f"The tool failed ({type(error).__name__})."}
+        finally:
+            self._acting -= write
+        if outcome.get("needs_confirmation") and outcome.get("proposal_id"):
+            self._proposals[ident] = (outcome["proposal_id"], self.state.heard_turns)
+        elif not outcome.get("ok") and outcome.get("retryable") is not False:
+            self._failures[ident] += 1
+        self.emit(
+            "tool",
+            tool=tool.id,
+            name=tool.name,
+            input=args,
+            ok=bool(outcome.get("ok")),
+            **({"result": outcome.get("result")} if outcome.get("ok") else {"error": outcome.get("error")}),
+            ms=round((time.monotonic() - started) * 1000),
+            **({"execution": outcome["execution_id"]} if outcome.get("execution_id") else {}),
+            **({"needs_confirmation": True} if outcome.get("needs_confirmation") else {}),
+            **({"caller_confirmed": True} if confirmation else {}),
+        )
+        if write and not outcome.get("needs_confirmation"):
+            self._wrote_at = len(self.events)
+        return outcome
+
+    @staticmethod
+    def _ask(outcome: dict[str, Any]) -> dict[str, Any]:
+        """What the model gets when the caller must agree first: the summary, never the proposal id."""
+        return {
+            "ok": False,
+            "needs_confirmation": True,
+            "summary": outcome.get("summary"),
+            "next": "Nothing has been done yet. Tell the caller this summary, ask for a clear yes, and "
+            "only after they answer call this function again with exactly the same details.",
+        }
 
     def _end_call_function(self) -> FlowsFunctionSchema:
         async def handler(args, flow_manager):
@@ -319,7 +499,32 @@ class CallFlow:
 
         return FlowsFunctionSchema(
             name="end_call",
-            description="Call once you've said goodbye and the caller has nothing more.",
+            description="Call once you've said your closing line and the caller has nothing more.",
+            properties={},
+            required=[],
+            handler=handler,
+        )
+
+    def _hang_up_function(self) -> FlowsFunctionSchema:
+        """end_call before the flow's ending: the caller wants to finish. No outcome: the flow's end wasn't
+        reached."""
+
+        async def handler(args, flow_manager):
+            unheard = self._wrote_at is not None and not any(
+                e["type"] == "heard" for e in self.events[self._wrote_at :]
+            )
+            if self._acting or unheard:
+                return {"ended": False, "next": "Tell the caller the action's result first."}, None
+            silent = not (self.state.ended or self.reply_spoke())
+            line = [DEFAULT_LINES["call_ending"][self.state.language]] if silent else []
+            self._hung_up = self._final(line, None)
+            return None, self._hung_up
+
+        return FlowsFunctionSchema(
+            name="end_call",
+            description="Hang up. Call only when the caller clearly wants to finish (goodbye, “that's all”, "
+            "“nothing else”, “cut the call”, in any language); a plain “no” to a question isn't that. Say "
+            "one short goodbye in the same reply, asking nothing.",
             properties={},
             required=[],
             handler=handler,
@@ -348,16 +553,17 @@ class CallFlow:
         ]
         # shortcut: the wait is capped by max_wait_secs only; once telephony exists, cap it at the call's time
         # left too, so the provider isn't left connecting a call the limit has ended.
-        result = await handoffs.run_transfer(self.transfer, handoff, summary, transcript)
+        self._acting += 1
+        try:
+            result = await handoffs.run_transfer(self.transfer, handoff, summary, transcript)
+        finally:
+            self._acting -= 1
         if result.ok and self.state.ended:  # the call ended (the limit, a hang-up) while the seam waited
             result = handoffs.TransferResult(False, "The call ended before the transfer went through.")
         if not result.ok:
             self.state.handoff_failed = True
             self.emit("handoff_failed", reason=result.reason)
-            return {
-                "transferred": False,
-                "say": "Tell the caller the transfer didn't go through" + alternative(self.spec),
-            }, None
+            return {"transferred": False, "say": transfer_failed_line(self.spec)}, None
         self.emit("handoff_succeeded", team=handoff.team)
         node = self.spec.node(self.state.node) if self.state.node else None
         line = node.say if node and node.type == "human_handoff" else None
@@ -369,7 +575,7 @@ class CallFlow:
 
     def global_functions(self) -> list[FlowsFunctionSchema]:
         functions = []
-        if self.spec.handoff and self.spec.handoff.enabled:
+        if self.spec.handoff and self.spec.handoff.enabled and self.can_transfer:
             functions.append(
                 FlowsFunctionSchema(
                     name="transfer_to_person",
@@ -430,6 +636,11 @@ class CallFlow:
         self._switch(code, "selected")
         self.state.selected_language = code
         return True
+
+    def llm_failed(self, reason: str) -> str:
+        """The model failed or said nothing (voice/llm.py): recorded, and the line to say instead."""
+        self.emit("llm_error", error=reason)
+        return LLM_FALLBACK[self.handoff_status() == "open"][self.state.language]
 
     def language_failed(self, error: str) -> None:
         """Speech-to-text couldn't switch to the call's language (voice/pipeline.py). The prompt and the voice

@@ -4,8 +4,6 @@ import { Suspense } from "react";
 
 import { FormField } from "@/components/form-field";
 import { PageBody, PageHeader } from "@/components/page";
-import { Section } from "@/components/section";
-import { StatTiles } from "@/components/stat-tiles";
 import { Button } from "@/components/ui/button";
 import {
   Empty,
@@ -25,6 +23,8 @@ import { callAnalytics } from "@/server/calls/analytics";
 import { CallFilters, OUTCOMES } from "@/server/calls/filters";
 import { requireOrg } from "@/server/tenancy";
 
+import { ChartGroup } from "./charts";
+import { MetricStrip } from "./metric-strip";
 import { PeriodControl } from "./period-control";
 import { Breakdowns, Quality, Technical } from "./sections";
 
@@ -81,49 +81,55 @@ async function Analytics({
   if (other && !(other in LANGUAGE_NAMES)) languages.push([other, other]); // a code the runtime reported
 
   return (
-    <div className="flex max-w-6xl flex-col gap-6">
-      <div className="flex flex-wrap items-end gap-3">
-      <PeriodControl days={days} />
-      <form className="flex flex-wrap items-end gap-3">
-        <input type="hidden" name="days" value={days} />
-        <Filter id="agent" label="Agent" value={agent?.id ?? ""}>
-          <NativeSelectOption value="">All agents</NativeSelectOption>
-          {agents.map((a) => (
-            <NativeSelectOption key={a.id} value={a.id}>
-              {a.name}
-            </NativeSelectOption>
-          ))}
-        </Filter>
-        <Filter id="language" label="Language" value={slice.language ?? ""}>
-          <NativeSelectOption value="">All languages</NativeSelectOption>
-          {languages.map(([code, name]) => (
-            <NativeSelectOption key={code} value={code}>
-              {name}
-            </NativeSelectOption>
-          ))}
-          <NativeSelectOption value="none">Not detected</NativeSelectOption>
-        </Filter>
-        <Filter id="outcome" label="Outcome" value={slice.outcome ?? ""}>
-          <NativeSelectOption value="">All outcomes</NativeSelectOption>
-          {Object.entries(OUTCOMES).map(([key, label]) => (
-            <NativeSelectOption key={key} value={key}>
-              {label}
-            </NativeSelectOption>
-          ))}
-        </Filter>
-        <Button type="submit" variant="outline">
-          Show
-        </Button>
-      </form>
+    <div className="flex min-w-0 max-w-6xl flex-col gap-6">
+      <div className="min-w-0 overflow-hidden rounded-xl border bg-card shadow-elevated">
+        <div className="flex min-w-0 flex-wrap items-end gap-3 p-3 sm:p-4">
+          <PeriodControl days={days} />
+          <form className="grid min-w-0 flex-1 grid-cols-1 items-end gap-3 sm:flex sm:flex-wrap">
+            <input type="hidden" name="days" value={days} />
+            <Filter id="agent" label="Agent" value={agent?.id ?? ""}>
+              <NativeSelectOption value="">All agents</NativeSelectOption>
+              {agents.map((a) => (
+                <NativeSelectOption key={a.id} value={a.id}>
+                  {a.name}
+                </NativeSelectOption>
+              ))}
+            </Filter>
+            <Filter id="language" label="Language" value={slice.language ?? ""}>
+              <NativeSelectOption value="">All languages</NativeSelectOption>
+              {languages.map(([code, name]) => (
+                <NativeSelectOption key={code} value={code}>
+                  {name}
+                </NativeSelectOption>
+              ))}
+              <NativeSelectOption value="none">Not detected</NativeSelectOption>
+            </Filter>
+            <Filter id="outcome" label="Outcome" value={slice.outcome ?? ""}>
+              <NativeSelectOption value="">All outcomes</NativeSelectOption>
+              {Object.entries(OUTCOMES).map(([key, label]) => (
+                <NativeSelectOption key={key} value={key}>
+                  {label}
+                </NativeSelectOption>
+              ))}
+            </Filter>
+            <Button
+              type="submit"
+              variant="outline"
+              className="min-h-11 sm:min-h-8"
+            >
+              Show
+            </Button>
+          </form>
+        </div>
+        <p className="border-t bg-muted/20 px-3 py-2 text-xs text-muted-foreground sm:px-4">
+          Calls that started in the last {days} days, India time
+          {agent ? `, with ${agent.name}` : ""}. Test calls from the Test page
+          count too.
+        </p>
       </div>
-      <p className="-mt-4 text-muted-foreground">
-        Calls that started in the last {days} days, India time
-        {agent ? `, with ${agent.name}` : ""}. Test calls from the Test page
-        count too.
-      </p>
 
       {stats.calls === 0 ? (
-        <Empty className="border">
+        <Empty className="border bg-card">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <ChartColumnIcon />
@@ -137,56 +143,50 @@ async function Analytics({
         </Empty>
       ) : (
         <>
-          <Section
+          <MetricStrip
             title="At a glance"
             description="How many calls, and how they went."
-          >
-            <StatTiles
-              className="xl:grid-cols-5"
-              tiles={[
-                {
-                  label: "Total calls",
-                  value: stats.calls,
-                  note: `In the last ${days} days`,
-                },
-                {
-                  label: "Connected",
-                  value: stats.connected,
-                  note: `${formatPercent(stats.connected / stats.calls)} · the caller said something`,
-                },
-                {
-                  label: "Successful",
-                  value: stats.successful,
-                  note: "The agent finished the call",
-                },
-                {
-                  label: "Average length",
-                  note: "Of finished calls",
-                  value:
-                    stats.averageSeconds === null
-                      ? "–"
-                      : formatSeconds(stats.averageSeconds),
-                },
-                {
-                  label: "Completion rate",
-                  value: formatPercent(stats.completionRate),
-                  note: "Finished calls that reached the flow's end",
-                },
-              ]}
-            />
-            <p className="text-muted-foreground">
-              Not available yet: qualified leads, calling cost, cost per lead
-              and campaigns. They need phone calling and campaigns, which
-              aren&apos;t built yet.
-            </p>
-          </Section>
+            lead
+            className="xl:grid-cols-5"
+            footer="Not available yet: qualified leads, calling cost, cost per lead and campaigns. They need phone calling and campaigns, which aren't built yet."
+            metrics={[
+              {
+                label: "Total calls",
+                value: stats.calls,
+                note: `In the last ${days} days`,
+              },
+              {
+                label: "Connected",
+                value: stats.connected,
+                note: `${formatPercent(stats.connected / stats.calls)} · the caller said something`,
+              },
+              {
+                label: "Successful",
+                value: stats.successful,
+                note: "The agent finished the call",
+              },
+              {
+                label: "Average length",
+                note: "Of finished calls",
+                value:
+                  stats.averageSeconds === null
+                    ? "–"
+                    : formatSeconds(stats.averageSeconds),
+              },
+              {
+                label: "Completion rate",
+                value: formatPercent(stats.completionRate),
+                note: "Finished calls that reached the flow's end",
+              },
+            ]}
+          />
 
-          <Section
+          <ChartGroup
             title="Breakdowns"
             description="Select a bar, dot or cell to see the calls it counts (intents excepted)."
           >
             <Breakdowns stats={stats} slice={slice} showAgent={!agent} />
-          </Section>
+          </ChartGroup>
 
           <Quality stats={stats} />
 

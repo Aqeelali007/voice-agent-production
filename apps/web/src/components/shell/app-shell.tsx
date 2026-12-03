@@ -43,7 +43,7 @@ export function AppShell({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey)) {
+      if (event.key?.toLowerCase() === "k" && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         setSearching((was) => !was);
       }
@@ -57,12 +57,11 @@ export function AppShell({
       open={open}
       onOpenChange={(next) => setChoice({ wide, open: next })}
       data-sidebar-pending={measured === null || undefined}
-      className="min-h-0 flex-1"
-      style={{ "--sidebar-width": "15rem" } as React.CSSProperties}
+      className="app-shell min-h-0 flex-1 bg-glow"
     >
       <AppSidebar shell={shell} onSearch={() => setSearching(true)} />
-      <SidebarInset className="min-w-0 bg-card md:h-[calc(100svh-var(--banner-height)-1rem)] md:overflow-hidden md:border">
-        <TopBar shell={shell} />
+      <SidebarInset className="min-w-0 bg-card md:mb-2 md:mr-2 md:h-[calc(100svh-var(--banner-height)-1rem)] md:overflow-hidden md:rounded-xl md:border">
+        <TopBar shell={shell} onSearch={() => setSearching(true)} />
         <div className="flex min-h-0 flex-1 flex-col md:overflow-y-auto">
           {children}
         </div>

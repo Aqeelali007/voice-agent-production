@@ -73,6 +73,11 @@
       ],
       "additionalProperties": false
     },
+    "prompt": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 12000
+    },
     "languages": {
       "type": "object",
       "properties": {
@@ -567,6 +572,53 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "action_id": {
+            "type": "string",
+            "enum": [
+              "execute",
+              "check_availability",
+              "find_free_slots",
+              "create_event",
+              "list_events",
+              "reschedule_event",
+              "cancel_event",
+              "append_lead",
+              "update_lead",
+              "create_lead",
+              "send_template"
+            ]
+          },
+          "connection_required": {
+            "type": "boolean"
+          },
+          "trigger_guidance": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirmation_mode": {
+            "type": "string",
+            "enum": [
+              "none",
+              "caller_confirmation",
+              "configured"
+            ]
+          },
+          "idempotency_mode": {
+            "type": "string",
+            "enum": [
+              "safe_read",
+              "application_key",
+              "method_dependent"
+            ]
+          },
+          "risk": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
             ]
           }
         },

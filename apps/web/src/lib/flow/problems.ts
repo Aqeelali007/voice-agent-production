@@ -1,6 +1,13 @@
 import { AgentSpec, validateWorkflow } from "@voice/agent-config";
 
-export type Problem = { message: string; node?: string; edge?: string };
+/** `code`: the call-flow rule (workflow.ts), or empty_text / invalid_value for a shape error on `field`. */
+export type Problem = {
+  message: string;
+  node?: string;
+  edge?: string;
+  code?: string;
+  field?: string;
+};
 
 const FIELD_NAMES: Record<string, string> = {
   name: "Name",
@@ -33,10 +40,15 @@ export function listProblems(spec: unknown): Problem[] {
         : {};
     const label =
       typeof field === "string" ? (FIELD_NAMES[field] ?? field) : "This value";
-    const message =
-      issue.code === "too_small" && issue.origin === "string"
-        ? `${label} can't be empty.`
-        : `${label}: ${issue.message}`;
-    return { message, ...at };
+    const empty = issue.code === "too_small" && issue.origin === "string";
+    const message = empty
+      ? `${label} can't be empty.`
+      : `${label}: ${issue.message}`;
+    return {
+      message,
+      code: empty ? "empty_text" : "invalid_value",
+      ...(typeof field === "string" && { field }),
+      ...at,
+    };
   });
 }

@@ -21,82 +21,121 @@ export function CallDetail({ call }: { call: Call }) {
       e.type === "heard" || e.type === "said",
   );
   return (
-    <div className="flex flex-col gap-6">
-      <section aria-labelledby="drawer-outcome" className="grid gap-2">
-        <h3 id="drawer-outcome" className="font-medium">
-          Outcome
-        </h3>
-        <p className="flex flex-wrap items-center gap-2">
-          <Badge variant={OUTCOME_BADGE[outcomeOf(call)]}>
-            {callResult(call)}
-          </Badge>
+    <div className="flex min-w-0 flex-col gap-5 py-4">
+      <section
+        aria-labelledby="drawer-outcome"
+        className="grid min-w-0 gap-3 rounded-xl border bg-muted/20 p-4"
+      >
+        <div className="flex min-w-0 items-center justify-between gap-3">
+          <h3
+            id="drawer-outcome"
+            className="text-xs font-medium tracking-wide text-muted-foreground uppercase"
+          >
+            Outcome
+          </h3>
           {call.endedAt && (
-            <span className="text-muted-foreground">
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
               {formatDuration(call.startedAt, call.endedAt)}
             </span>
           )}
+        </div>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Badge variant={OUTCOME_BADGE[outcomeOf(call)]}>
+            {callResult(call)}
+          </Badge>
           {call.language && (
-            <span className="text-muted-foreground">
-              · {languageName(call.language)}
+            <span className="text-xs text-muted-foreground">
+              {languageName(call.language)}
             </span>
           )}
-        </p>
+        </div>
         {call.failureReason && (
-          <p className="text-destructive">{call.failureReason}</p>
+          <p
+            role="status"
+            className="rounded-lg border border-destructive/25 bg-destructive-soft px-3 py-2 text-sm leading-5 text-destructive"
+          >
+            {call.failureReason}
+          </p>
         )}
       </section>
 
-      <section aria-labelledby="drawer-summary" className="grid gap-2">
-        <h3 id="drawer-summary" className="font-medium">
+      <section aria-labelledby="drawer-summary" className="grid min-w-0 gap-2">
+        <h3
+          id="drawer-summary"
+          className="text-xs font-medium tracking-wide text-muted-foreground uppercase"
+        >
           Summary
         </h3>
-        <p className={call.summary ? undefined : "text-muted-foreground"}>
+        <p
+          className={`rounded-lg border p-3 text-sm leading-6 ${
+            call.summary ? "bg-card" : "bg-muted/20 text-muted-foreground"
+          }`}
+        >
           {call.summary ?? "No summary for this call."}
         </p>
       </section>
 
-      <section aria-labelledby="drawer-saved" className="grid gap-2">
-        <h3 id="drawer-saved" className="font-medium">
+      <section aria-labelledby="drawer-saved" className="grid min-w-0 gap-2">
+        <h3
+          id="drawer-saved"
+          className="text-xs font-medium tracking-wide text-muted-foreground uppercase"
+        >
           Captured fields
         </h3>
         {saved.length ? (
-          <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
+          <dl className="grid min-w-0 divide-y overflow-hidden rounded-lg border bg-card text-sm">
             {saved.map(([field, value]) => (
-              <div key={field} className="contents">
-                <dt className="text-muted-foreground">{field}</dt>
+              <div
+                key={field}
+                className="grid min-w-0 grid-cols-[minmax(6rem,0.75fr)_minmax(0,1.25fr)] gap-3 px-3 py-2.5"
+              >
+                <dt className="min-w-0 break-words text-muted-foreground">
+                  {field}
+                </dt>
                 <dd className="min-w-0 wrap-break-word">{String(value)}</dd>
               </div>
             ))}
           </dl>
         ) : (
-          <p className="text-muted-foreground">Nothing was saved.</p>
+          <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">
+            Nothing was captured.
+          </p>
         )}
       </section>
 
-      <section aria-labelledby="drawer-transcript" className="grid gap-2">
-        <h3 id="drawer-transcript" className="font-medium">
+      <section
+        aria-labelledby="drawer-transcript"
+        className="grid min-w-0 gap-2"
+      >
+        <h3
+          id="drawer-transcript"
+          className="text-xs font-medium tracking-wide text-muted-foreground uppercase"
+        >
           Transcript
         </h3>
         {said.length ? (
-          <ol className="flex flex-col gap-2">
-            {said.map((e, i) => (
+          <ol
+            aria-label="Call transcript"
+            className="flex min-w-0 flex-col gap-2 rounded-lg border bg-muted/10 p-3"
+          >
+            {said.map((event, index) => (
               <li
-                key={i}
+                key={index}
                 className={
-                  e.type === "heard"
-                    ? "max-w-[85%] self-start rounded-lg bg-muted px-3 py-2 wrap-break-word"
-                    : "max-w-[85%] self-end rounded-lg border px-3 py-2 wrap-break-word"
+                  event.type === "heard"
+                    ? "max-w-[88%] self-start rounded-lg bg-muted px-3 py-2 text-sm leading-5 wrap-break-word"
+                    : "max-w-[88%] self-end rounded-lg border bg-card px-3 py-2 text-sm leading-5 wrap-break-word"
                 }
               >
                 <span className="block text-xs text-muted-foreground">
-                  {e.type === "heard" ? "Caller" : "Agent"}
+                  {event.type === "heard" ? "Caller" : "Agent"}
                 </span>
-                {e.text}
+                {event.text}
               </li>
             ))}
           </ol>
         ) : (
-          <p className="text-muted-foreground">
+          <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">
             {call.status === "in_progress"
               ? "The call hasn't reported its end yet."
               : "Nothing was said."}
@@ -104,8 +143,12 @@ export function CallDetail({ call }: { call: Call }) {
         )}
       </section>
 
-      <ButtonLink href={`/calls/${call.id}`} variant="outline" className="w-fit">
-        Open the full call
+      <ButtonLink
+        href={`/calls/${call.id}`}
+        variant="outline"
+        className="min-h-11 w-full justify-center sm:min-h-8 sm:w-fit"
+      >
+        Open full call
         <ArrowUpRightIcon data-icon="inline-end" aria-hidden />
       </ButtonLink>
     </div>

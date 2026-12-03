@@ -5,7 +5,9 @@ export function toCsv(rows: (string | number)[][]) {
       row
         .map((cell) => {
           const text = String(cell);
-          const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+          const safe = /^[\s\u0000-\u001f\u007f]*[=+\-@]/u.test(text)
+            ? `'${text}`
+            : text;
           return `"${safe.replaceAll('"', '""')}"`;
         })
         .join(","),

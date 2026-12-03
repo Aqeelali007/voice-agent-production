@@ -7,12 +7,13 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { db } from "@/db";
 import {
+  agentActionGrants,
   agents,
   agentVersions,
   auditLogs,
-  scenarioRuns,
+  integrationCredentials,
+  integrations,
   users,
-  type Verdict,
 } from "@/db/schema";
 import {
   archiveAgent,
@@ -21,7 +22,7 @@ import {
   restoreVersion,
   saveDraftWorkflow,
 } from "@/server/agents/agents";
-import { approveAgent, reviewDraft } from "@/server/agents/approval";
+import { approveAgent, reviewDraft, specHash } from "@/server/agents/approval";
 import {
   activateAgent,
   checkAgentHealth,
@@ -35,7 +36,6 @@ import {
 } from "@/server/integrations/integrations";
 import { startingOrganization } from "@/server/organizations";
 import { readSessionToken } from "@/server/runtime/session";
-import { specHash } from "@/server/scenarios/scenarios";
 import { type OrgScope, withOrg } from "@/server/tenancy";
 
 // The voice runtime's GET /health is simulated with a stubbed fetch: no request leaves the test.
@@ -54,15 +54,9 @@ const gasSpec = (): AgentSpec =>
   );
 
 /**
- * The gas agent ready for review: tools connected, and a scenario run of its exact draft with these
- * verdicts (null: never run; stale: run before the draft last changed). Each part can be left unready.
+ * The gas agent ready for review: tools connected. Each part can be left unready.
  */
-async function reviewedAgent({
-  verdicts = ["pass", "pass"] as Verdict[] | null,
-  stale = false,
-  connected = true,
-  brokenFlow = false,
-} = {}) {
+async function reviewedAgent({ connected = true, brokenFlow = false } = {}) {
   const [user] = await db
     .insert(users)
     .values({ name: "Owner", email: `${randomUUID()}@example.com` })
@@ -101,34 +95,91 @@ async function reviewedAgent({
     Object.fromEntries(tools.map((tool) => [tool, orders.id])),
   );
   const draft = (await getAgent(scope, agentId))!.spec!;
-  if (verdicts)
-    await storeRun(scope, agentId, versionId, draft, verdicts, stale);
   return { scope, agentId, versionId, spec: draft };
 }
 
-/** A scenario run of `spec` with these verdicts, as runScenarios stores one. */
-const storeRun = (
-  scope: OrgScope,
-  agentId: string,
-  versionId: string,
-  spec: AgentSpec,
-  verdicts: Verdict[] = ["pass", "pass"],
-  stale = false,
-) =>
-  withOrg(scope.organizationId, (tx) =>
-    tx.insert(scenarioRuns).values({
-      organizationId: scope.organizationId,
-      agentId,
-      versionId,
-      specHash: stale ? "an earlier draft" : specHash(spec),
-      results: spec.test_scenarios.map((s, i) => ({
-        ...s,
-        verdict: verdicts[i]!,
-        reason: "Judged.",
-        events: [],
-      })),
-    }),
+async function nativeReviewedAgent({
+  settings = { calendarId: "primary" },
+  scopes = ["https://www.googleapis.com/auth/calendar.events.freebusy"],
+  credentialState = "ready",
+  omitCallerField,
+  sheets = false,
+  detached = false,
+}: {
+  settings?: Record<string, string | number | boolean | null>;
+  scopes?: string[];
+  credentialState?: "ready" | "revoked" | "expired" | "invalid";
+  omitCallerField?: "endAt";
+  sheets?: boolean;
+  detached?: boolean; // no workflow step runs the tool: the agent just has it assigned
+} = {}) {
+  const reviewed = await reviewedAgent();
+  const spec = structuredClone(reviewed.spec);
+  const sourceTool = spec.tools[0]!;
+  const required = ["startAt", "endAt", "timeZone"].filter(
+    (field) => field !== omitCallerField,
   );
+  spec.tools[0] = {
+    ...sourceTool,
+    action_id: "check_availability",
+    connection_required: true,
+    trigger_guidance: "Use only when the caller asks for availability.",
+    confirmation_mode: "none",
+    idempotency_mode: "safe_read",
+    risk: "low",
+    input_schema: {
+      type: "object",
+      properties: {
+        startAt: { type: "string" },
+        endAt: { type: "string" },
+        timeZone: { type: "string" },
+      },
+      required,
+    },
+    ...(sheets && {
+      action_id: "append_lead",
+      idempotency_mode: "application_key",
+      risk: "medium",
+    }),
+  };
+  await withOrg(reviewed.scope.organizationId, async (tx) => {
+    const [integration] = await tx
+      .insert(integrations)
+      .values({
+        organizationId: reviewed.scope.organizationId,
+        name: "Calendar",
+        provider: sheets ? "google_sheets" : "google_calendar",
+        connectionStatus: "connected",
+        providerAccountId: "account-123",
+        connectionSettings: settings,
+        grantedScopes: scopes,
+        method: "POST",
+        url: `https://${randomUUID()}.example.test`,
+        auth: "none",
+        createdBy: reviewed.scope.userId,
+      })
+      .returning({ id: integrations.id });
+    spec.tools[0] = { ...spec.tools[0]!, integration_id: integration!.id };
+    if (detached)
+      for (const node of spec.workflow.nodes)
+        if (node.tool === spec.tools[0].id) {
+          node.type = "knowledge_retrieval";
+          delete node.tool;
+        }
+    await tx
+      .update(agentVersions)
+      .set({ spec })
+      .where(eq(agentVersions.id, reviewed.versionId));
+    await tx.insert(integrationCredentials).values({
+      organizationId: reviewed.scope.organizationId,
+      integrationId: integration!.id,
+      secret: "not-decrypted-during-approval",
+      credentialKind: "oauth_tokens",
+      credentialState,
+    });
+  });
+  return { ...reviewed, spec };
+}
 
 let fetchMock: ReturnType<typeof vi.fn>;
 let health: () => Response | Promise<Response>;
@@ -199,13 +250,6 @@ describe("approval", () => {
 
   test("approval is refused, and nothing changes, until every part is ready", async () => {
     const cases: [Parameters<typeof reviewedAgent>[0], string][] = [
-      [{ verdicts: null }, "Run the scenario tests."],
-      [{ stale: true }, "The draft changed after the last scenario test run."],
-      [
-        { verdicts: ["pass", "critical"] },
-        "1 scenario test failed critically.",
-      ],
-      [{ verdicts: ["error", "pass"] }, "1 scenario test didn't run."],
       [
         { connected: false },
         "“Check delivery status” isn't connected to an integration.",
@@ -222,6 +266,153 @@ describe("approval", () => {
       expect(await state(scope, agentId)).toEqual(before);
     }
     expect(fetchMock).not.toHaveBeenCalled(); // the runtime is asked only once everything else is ready
+  });
+
+  test.each([
+    ["a native catalog action ID", { action_id: "create_event" }],
+    ["connection-required metadata", { connection_required: true }],
+    ["native confirmation metadata", { confirmation_mode: "none" }],
+    ["native idempotency metadata", { idempotency_mode: "application_key" }],
+    ["native risk metadata", { risk: "low" }],
+  ] as const)(
+    "Custom API approval rejects %s",
+    async (_description, nativeMetadata) => {
+      const { scope, agentId, versionId, spec } = await reviewedAgent();
+      const customApiSpec = structuredClone(spec);
+      customApiSpec.tools[0] = {
+        ...customApiSpec.tools[0]!,
+        ...nativeMetadata,
+      };
+      await withOrg(scope.organizationId, (tx) =>
+        tx
+          .update(agentVersions)
+          .set({ spec: customApiSpec })
+          .where(eq(agentVersions.id, versionId)),
+      );
+
+      expect(await approveAgent(scope, agentId)).toEqual({
+        error: expect.stringMatching(/native action metadata.*Custom API/i),
+      });
+      expect((await state(scope, agentId)).version.state).toBe("draft");
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([
+    ["legacy Custom API tool", undefined],
+    ['explicit action_id "execute"', "execute"],
+    // The Tools page saves "when should the agent do this?" for Custom API tools too.
+    ["trigger guidance only", "execute"],
+  ] as const)("%s remains approvable", async (_description, actionId) => {
+    const { scope, agentId, versionId, spec } = await reviewedAgent();
+    if (actionId) {
+      const customApiSpec = structuredClone(spec);
+      customApiSpec.tools[0] = {
+        ...customApiSpec.tools[0]!,
+        action_id: actionId,
+        ...(_description === "trigger guidance only"
+          ? { trigger_guidance: "When the caller asks about an order." }
+          : {}),
+      };
+      await withOrg(scope.organizationId, (tx) =>
+        tx
+          .update(agentVersions)
+          .set({ spec: customApiSpec })
+          .where(eq(agentVersions.id, versionId)),
+      );
+    }
+
+    expect(await approveAgent(scope, agentId)).toEqual({});
+    expect((await state(scope, agentId)).version.state).toBe("approved");
+    expect(
+      await withOrg(scope.organizationId, (tx) =>
+        tx.select().from(agentActionGrants),
+      ),
+    ).toEqual([]);
+  });
+
+  test("an agent with an assigned native tool and no step that runs it is approved", async () => {
+    const { scope, agentId } = await nativeReviewedAgent({ detached: true });
+    expect(await approveAgent(scope, agentId)).toEqual({});
+  });
+
+  test("native approval persists a grant for the exact frozen version", async () => {
+    const { scope, agentId, versionId } = await nativeReviewedAgent();
+
+    expect(await approveAgent(scope, agentId)).toEqual({});
+
+    const grants = await withOrg(scope.organizationId, (tx) =>
+      tx.select().from(agentActionGrants),
+    );
+    expect(grants).toMatchObject([
+      {
+        agentId,
+        agentVersionId: versionId,
+        provider: "google_calendar",
+        actionId: "check_availability",
+        enabled: true,
+        revokedAt: null,
+      },
+    ]);
+  });
+
+  test.each([
+    [
+      "a required static provider target",
+      { settings: {} },
+      /calendar.*configured/i,
+    ],
+    [
+      "the required caller mapping",
+      { omitCallerField: "endAt" as const },
+      /input schema.*endAt/i,
+    ],
+    ["all catalog scopes", { scopes: [] }, /required permission/i],
+    [
+      "a ready provider credential",
+      { credentialState: "revoked" as const },
+      /credential|reconnect/i,
+    ],
+  ])(
+    "native approval refuses approval without %s",
+    async (_name, options, problem) => {
+      const { scope, agentId } = await nativeReviewedAgent(options);
+      const before = await state(scope, agentId);
+
+      expect((await approveAgent(scope, agentId)).error).toMatch(problem);
+
+      expect(await state(scope, agentId)).toEqual(before);
+      const grants = await withOrg(scope.organizationId, (tx) =>
+        tx.select().from(agentActionGrants),
+      );
+      expect(grants).toEqual([]);
+    },
+  );
+
+  test("native Sheets approval refuses a column mapping without a required lead field", async () => {
+    const sheet = (columnMapping: object) => ({
+      sheets: true,
+      scopes: ["https://www.googleapis.com/auth/spreadsheets"],
+      settings: {
+        spreadsheetId: "sheet-1",
+        sheetName: "Leads",
+        range: "A:Z",
+        columnMapping: JSON.stringify(columnMapping),
+      },
+    });
+    const noLastName = await nativeReviewedAgent(
+      sheet({ firstName: "A", email: "B" }),
+    );
+    expect(
+      (await approveAgent(noLastName.scope, noLastName.agentId)).error,
+    ).toMatch(/no valid configured provider target/);
+
+    const mapped = await nativeReviewedAgent(
+      sheet({ firstName: "A", lastName: "B" }),
+    );
+    expect(
+      (await approveAgent(mapped.scope, mapped.agentId)).error ?? "",
+    ).not.toMatch(/configured provider target/);
   });
 
   test("a runtime that can't run the version stops approval before anything is frozen", async () => {
@@ -294,7 +485,7 @@ describe("versions", () => {
     };
   }
 
-  test("edits after approval start a new draft; approving it puts it in use; a restored version keeps its tests", async () => {
+  test("edits after approval start a new draft; approving it puts it in use; a version can be restored", async () => {
     const { scope, agentId, spec } = await reviewedAgent();
     expect(await approveAgent(scope, agentId)).toEqual({});
     const greeting = spec.workflow.nodes.find((n) => n.id === "greet")!.name;
@@ -324,16 +515,9 @@ describe("versions", () => {
     });
     const found = (await getAgent(scope, agentId))!;
     expect(found.spec?.workflow).toEqual(renamed("Hello there")); // the pages edit the draft
-    expect((await reviewDraft(scope, found))?.problems).toEqual([
-      {
-        part: "tests",
-        text: "The draft changed after the last scenario test run. Run the tests again.",
-      },
-    ]);
+    expect((await reviewDraft(scope, found))?.problems).toEqual([]);
 
-    // Version 2 gets tested too. Restoring version 1 then replaces version 2's changes, and version 1's
-    // run counts again although version 2's is newer.
-    await storeRun(scope, agentId, found.agent.draftVersionId!, found.spec!);
+    // Restoring version 1 replaces version 2's changes.
     const v1 = found.versions[0]!.id;
     expect(await restoreVersion(scope, agentId, v1)).toEqual({ version: 2 });
     const restored = (await getAgent(scope, agentId))!;
@@ -520,7 +704,6 @@ describe("going online", () => {
     await saveDraftWorkflow(scope, agentId, workflow);
     const draft = (await getAgent(scope, agentId))!;
     const v2 = draft.agent.draftVersionId!;
-    await storeRun(scope, agentId, v2, draft.spec!);
     health = fails("Briefly down.");
     await checkAgentHealth(scope, agentId); // DEGRADED: the new version's passing check makes it ONLINE again
     health = () => Response.json({ ok: true });

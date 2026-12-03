@@ -4,9 +4,7 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
 
-import { ScenarioTests } from "@/app/(app)/agents/[id]/test/scenario-tests";
 import { TestConsole } from "@/app/(app)/agents/[id]/test/test-console";
-import { AgentSetupProgress } from "@/app/(app)/agents/[id]/setup-progress";
 import { ButtonLink } from "@/components/button-link";
 import { PageBody, PageHeader } from "@/components/page";
 import { StatusBadge } from "@/components/status-badge";
@@ -18,10 +16,8 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatDateTime } from "@/lib/format";
 import { getAgent } from "@/server/agents/agents";
 import { RUNTIME_HELP, runtimeConfigured } from "@/server/runtime/session";
-import { latestScenarioRun } from "@/server/scenarios/scenarios";
 import { requireOrg } from "@/server/tenancy";
 
 export const metadata: Metadata = { title: "Test" };
@@ -53,7 +49,6 @@ async function Test({
   if (!found) notFound();
   const { agent, spec, versions } = found;
   const draft = versions.find((v) => v.id === agent.draftVersionId);
-  const run = spec ? await latestScenarioRun(scope, agent.id, spec) : undefined;
 
   return (
     <>
@@ -63,7 +58,6 @@ async function Test({
           Agent page
         </ButtonLink>
       </PageHeader>
-      <AgentSetupProgress agentId={id} current="test" />
       <PageBody>
         {!spec ? (
           <Empty className="border">
@@ -79,32 +73,37 @@ async function Test({
           </Empty>
         ) : (
           <div className="flex flex-col gap-4">
-            <p className="text-muted-foreground">
-              Tests the current draft{draft ? ` (v${draft.number})` : ""}: its
-              call flow, voice, languages, knowledge and tools, exactly as a
-              caller would meet them.
-            </p>
-            {!runtimeConfigured() && (
-              <p role="note" className="rounded-lg border p-3">
-                {RUNTIME_HELP}
+            <section
+              aria-labelledby="testing-studio"
+              className="flex flex-col gap-1"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                <h2 id="testing-studio" className="text-lg font-semibold">
+                  Conversational testing studio
+                </h2>
+                <span className="text-xs text-muted-foreground">
+                  Current draft{draft ? ` · v${draft.number}` : ""}
+                </span>
+              </div>
+              <p className="max-w-3xl text-sm text-muted-foreground">
+                Test the current draft&apos;s call flow, voice, languages,
+                knowledge and tools exactly as a caller would meet them.
               </p>
+            </section>
+            {!runtimeConfigured() && (
+              <aside
+                role="note"
+                className="rounded-lg border border-warning/30 bg-warning-soft p-3"
+              >
+                <p className="text-sm font-medium">Runtime unavailable</p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {RUNTIME_HELP}
+                </p>
+              </aside>
             )}
             <TestConsole
               agentId={id}
               languages={[spec.languages.primary, ...spec.languages.secondary]}
-            />
-            <ScenarioTests
-              agentId={id}
-              count={spec.test_scenarios.length}
-              run={
-                run && {
-                  results: run.results,
-                  current: run.current,
-                  critical: run.critical,
-                  ranAt: formatDateTime(run.createdAt),
-                  ranAtIso: run.createdAt.toISOString(),
-                }
-              }
             />
           </div>
         )}

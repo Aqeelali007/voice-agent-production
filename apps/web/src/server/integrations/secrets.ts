@@ -1,5 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
+import { z } from "zod";
+
 import { env } from "@/env";
 
 // Integration secrets (tokens, API keys) are encrypted with AES-256-GCM under CREDENTIALS_KEY (32 random
@@ -38,10 +40,13 @@ export function sealSecret(plain: string, integrationId: string) {
 /** The secret, or undefined if it can't be decrypted (another key, another integration, or tampered). */
 export function openSecret(sealed: string, integrationId: string) {
   const k = key();
-  const [iv, tag, ciphertext] = sealed
-    .split(".")
-    .map((part) => Buffer.from(part, "base64url"));
-  if (!k || !iv || !tag || !ciphertext) return undefined;
+  const parts = sealed.split(".");
+  if (parts.length !== 3) return undefined;
+  const [iv, tag, ciphertext] = parts.map((part) =>
+    Buffer.from(part, "base64url"),
+  );
+  if (!k || !iv || iv.length !== 12 || !tag || tag.length !== 16 || !ciphertext)
+    return undefined;
   try {
     const decipher = createDecipheriv("aes-256-gcm", k, iv, {
       authTagLength: 16, // a shortened tag would weaken the tamper check
@@ -52,6 +57,54 @@ export function openSecret(sealed: string, integrationId: string) {
       decipher.update(ciphertext),
       decipher.final(),
     ]).toString("utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+const OAuthTokenBundle = z.strictObject({
+  version: z.literal(1),
+  accessToken: z
+    .string()
+    .trim()
+    .min(1, "An access token is required.")
+    .max(16384),
+  refreshToken: z.string().trim().min(1).max(16384).nullable(),
+  expiresAt: z.iso.datetime({ offset: true }).nullable(),
+  scopes: z
+    .array(z.string().trim().min(1).max(1000))
+    .max(200)
+    .refine((scopes) => new Set(scopes).size === scopes.length, {
+      message: "OAuth scopes must not be repeated.",
+    }),
+});
+
+export type OAuthTokenBundle = z.infer<typeof OAuthTokenBundle>;
+export type OAuthTokenBundleInput = Omit<OAuthTokenBundle, "version">;
+
+/** Encrypts a strictly versioned OAuth token bundle under the integration/connection id binding. */
+export function sealOAuthTokenBundle(
+  bundle: OAuthTokenBundleInput,
+  integrationId: string,
+) {
+  const parsed = OAuthTokenBundle.safeParse({ version: 1, ...bundle });
+  if (!parsed.success)
+    throw new Error(
+      parsed.error.issues[0]?.message ?? "The OAuth token bundle is invalid.",
+    );
+  return sealSecret(JSON.stringify(parsed.data), integrationId);
+}
+
+/** A valid OAuth bundle, or undefined for legacy/custom secrets, tampering, wrong bindings, or versions. */
+export function openOAuthTokenBundle(
+  sealed: string,
+  integrationId: string,
+): OAuthTokenBundle | undefined {
+  const plain = openSecret(sealed, integrationId);
+  if (!plain) return undefined;
+  try {
+    const parsed = OAuthTokenBundle.safeParse(JSON.parse(plain));
+    return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;
   }

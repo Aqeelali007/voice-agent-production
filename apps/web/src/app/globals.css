@@ -6,30 +6,46 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
- * Design tokens: the only place colours and radii are defined.
- * Monochrome: black primary (white in dark mode), neutral grays, colour only for statuses.
- * Components never use raw values; they use the Tailwind names mapped below
- * (bg-background, text-muted-foreground, bg-primary, bg-success-soft, rounded-xl, ...).
+ * Editorial tokens: an alabaster canvas, white panels on warm hairlines, near-black ink for text and
+ * the primary action, and one Muted Champagne highlight (focus, active markers, badges, eyebrows,
+ * charts). Champagne itself is under 3:1 on the canvas, so it is decorative only; anything that must
+ * be read (text, icons) uses --highlight-text. No gradients: the gradient utilities below resolve to
+ * flat fills so existing call sites keep working. Components consume the Tailwind names mapped below.
  */
 :root {
   color-scheme: light;
 
-  --surface: #f5f5f5; /* page and sidebar */
-  --surface-raised: #ffffff; /* the main panel, cards, inputs, popovers */
-  --surface-sunken: #f2f2f2; /* hover and selected fills */
-  --text: #0a0a0a;
-  --text-muted: #636363;
-  --border: #e5e5e5;
-  --accent: #0a0a0a; /* primary actions, selected outlines, active tab underline */
-  --accent-text: #ffffff; /* text on --accent */
-  /* Focus rings use it at 50% (ring-ring/50): still at least 3:1 against every surface and the accent. */
-  --ring: #0a0a0a;
-  /* Status text stays at least 4.5:1 on its own soft fill over any surface (white, #f5f5f5, #f2f2f2). */
-  --danger: #b42d08;
-  --success: #15703a; /* done, live, qualified */
-  --warning: #9a4a08; /* warning, low */
-  --info: #1d4ed8; /* pending, interested */
-  --chart-1: #262626;
+  --surface: #faf9f6;
+  --surface-raised: #ffffff;
+  --surface-sunken: #f3f1ec;
+  --text: #141413;
+  --text-muted: #575550;
+  --border: #e5e2dc;
+  --accent: #1c1b18; /* ink: primary action fill */
+  --accent-text: #faf9f6;
+  --highlight: #b89758; /* Muted Champagne: decorative marks only */
+  --highlight-text: #7a5e28; /* champagne deep enough for text and icons (5.4:1 on sunken) */
+  --ring: #9a7a3e; /* champagne at 3.6:1+ on every surface */
+  --danger: #a63a2e;
+  --success: #2e6b45;
+  --warning: #875a14;
+  --info: #36658a;
+  /* Champagne-led, warm, each at 3:1+ on cards and distinct in hue. */
+  --chart-1: #a8874a;
+  --chart-2: #3f3b33;
+  --chart-3: #b5633f;
+  --chart-4: #5f7d5b;
+  --chart-5: #55708c;
+
+  --gradient-brand: linear-gradient(var(--accent), var(--accent));
+  --gradient-surface: linear-gradient(
+    var(--surface-raised),
+    var(--surface-raised)
+  );
+  --gradient-border: linear-gradient(var(--border), var(--border));
+  --glow: none;
+  --shadow-elevated:
+    0 1px 2px rgb(20 20 19 / 0.03), 0 6px 20px -14px rgb(20 20 19 / 0.12);
 
   --radius-control: 8px;
   --radius-panel: 12px;
@@ -43,20 +59,52 @@
 .dark {
   color-scheme: dark;
 
-  --surface: #0a0a0a;
-  --surface-raised: #151515;
-  --surface-sunken: #222222;
-  --text: #fafafa;
-  --text-muted: #a3a3a3;
-  --border: #2a2a2a;
-  --accent: #fafafa;
-  --accent-text: #0a0a0a;
-  --ring: #fafafa;
-  --danger: #f97066;
-  --success: #4ade80;
-  --warning: #fbbf24;
-  --info: #93c5fd;
-  --chart-1: #d4d4d4;
+  /* Warm charcoal: the same family inverted; the primary action becomes an alabaster fill. */
+  --surface: #141413;
+  --surface-raised: #1c1b18;
+  --surface-sunken: #26241f;
+  --text: #f3f1ec;
+  --text-muted: #a8a49b;
+  --border: #33312b;
+  --accent: #f3f1ec;
+  --accent-text: #141413;
+  --highlight: #c9a96a;
+  --highlight-text: #d6bc86;
+  --ring: #c9a96a;
+  --danger: #e8907f;
+  --success: #7cc79a;
+  --warning: #e0b86a;
+  --info: #8fb6d6;
+  --chart-1: #c9a96a;
+  --chart-2: #e3ded3;
+  --chart-3: #d98a66;
+  --chart-4: #93b48d;
+  --chart-5: #8fa9c6;
+
+  --shadow-elevated:
+    inset 0 1px 0 rgb(255 255 255 / 0.03), 0 12px 32px -16px rgb(0 0 0 / 0.7);
+}
+
+/* Former gradient utilities, now flat fills from the tokens above (kept so call sites need no edits). */
+@utility bg-gradient-brand {
+  background-image: var(--gradient-brand);
+}
+@utility bg-gradient-surface {
+  background-image: var(--gradient-surface);
+}
+@utility bg-glow {
+  background-image: var(--glow);
+  background-attachment: fixed;
+}
+@utility shadow-elevated {
+  box-shadow: var(--shadow-elevated);
+}
+/* A hairline border that picks up the brand gradient at its corners, over a raised surface. */
+@utility border-gradient {
+  border-color: transparent;
+  background:
+    var(--gradient-surface) padding-box,
+    var(--gradient-border) border-box;
 }
 
 /*
@@ -65,8 +113,10 @@
  */
 @theme inline {
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
-  --font-heading: var(--font-sans);
+  --font-heading: var(--font-instrument-serif), ui-serif, Georgia, serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Body copy (text-sm on <body>) at 1.57 instead of Tailwind's 1.43. */
+  --text-sm--line-height: calc(1.375 / 0.875);
 
   --color-background: var(--surface);
   --color-foreground: var(--text);
@@ -91,16 +141,28 @@
   --color-warning-soft: color-mix(in oklab, var(--warning) 14%, transparent);
   --color-info-soft: color-mix(in oklab, var(--info) 12%, transparent);
   --color-destructive-soft: color-mix(in oklab, var(--danger) 10%, transparent);
+  /* Champagne: bg-highlight for marks, text-highlight-foreground for readable text and icons. */
+  --color-highlight: var(--highlight);
+  --color-highlight-foreground: var(--highlight-text);
+  --color-highlight-soft: color-mix(
+    in oklab,
+    var(--highlight) 16%,
+    transparent
+  );
   --color-border: var(--border);
   --color-input: var(--border);
   --color-ring: var(--ring);
   --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
 
   --color-sidebar: var(--surface);
   --color-sidebar-foreground: var(--text);
   --color-sidebar-primary: var(--accent);
   --color-sidebar-primary-foreground: var(--accent-text);
-  --color-sidebar-accent: color-mix(in oklab, var(--text) 6%, transparent); /* hover; the active item is a white pill (app-nav) */
+  --color-sidebar-accent: color-mix(in oklab, var(--text) 6%, transparent);
   --color-sidebar-accent-foreground: var(--text);
   --color-sidebar-border: var(--border);
   --color-sidebar-ring: var(--ring);
@@ -116,6 +178,22 @@
 /* Outside any layer, so it beats the bar's `flex` utility: a dismissed bar is gone, links and border included. */
 :root[data-hide-announcement] [data-slot="announcement-bar"] {
   display: none;
+}
+
+/* Instrument Serif ships one weight; unlayered so font-semibold/bold utilities can't fake-bold it. */
+h1,
+h2,
+.font-heading {
+  font-weight: 400;
+}
+
+.app-shell {
+  --sidebar-width: 15rem;
+}
+
+/* The desktop sidebar sits on the shell's glow instead of covering it (the mobile sheet stays opaque). */
+.app-shell [data-variant="inset"] [data-slot="sidebar-inner"] {
+  background-color: transparent;
 }
 
 /*
@@ -138,30 +216,32 @@
   body {
     @apply bg-background font-sans text-sm text-foreground antialiased;
   }
-  /* The call-flow canvas (React Flow), themed from the tokens above. */
-  .react-flow {
-    --xy-background-color: var(--surface);
-    --xy-background-pattern-dots-color: var(--border);
-    --xy-edge-stroke: var(--text-muted);
-    --xy-edge-stroke-selected: var(--accent);
-    --xy-connectionline-stroke: var(--accent);
-    --xy-edge-label-background-color: var(--surface-raised);
-    --xy-edge-label-color: var(--text);
-    --xy-handle-background-color: var(--accent);
-    --xy-handle-border-color: var(--surface-raised);
-    --xy-controls-button-background-color: var(--surface-raised);
-    --xy-controls-button-background-color-hover: var(--surface-sunken);
-    --xy-controls-button-color: var(--text);
-    --xy-controls-button-color-hover: var(--text);
-    --xy-controls-button-border-color: var(--border);
-    --xy-attribution-background-color: transparent;
+  ::selection {
+    background: color-mix(in oklab, var(--highlight) 30%, transparent);
   }
-  .flow-edge-fallback .react-flow__edge-path,
-  .flow-edge-escalation .react-flow__edge-path {
-    stroke-dasharray: 6 4;
+  /*
+   * Headings: h1/h2 and .font-heading are Instrument Serif. --tw-leading feeds the text-* utilities'
+   * line-height, so headings sit at 1.2 whatever their size unless a leading-* utility says otherwise.
+   * h2 without a size class is a section title: 18px, since a 14px serif reads small next to Inter.
+   */
+  h1,
+  h2,
+  .font-heading {
+    font-family: var(--font-heading);
+    --tw-leading: 1.2;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
   }
-  .flow-edge-problem .react-flow__edge-path {
-    stroke: var(--danger);
+  h2 {
+    font-size: 1.125rem;
+  }
+  /* Figures that get compared line to line: tables, stat values, times, outputs, charts. */
+  table,
+  dd,
+  time,
+  output,
+  .recharts-wrapper {
+    font-variant-numeric: tabular-nums;
   }
   @media (prefers-reduced-motion: no-preference) {
     html {

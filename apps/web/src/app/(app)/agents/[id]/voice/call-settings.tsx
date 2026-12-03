@@ -36,7 +36,26 @@ const FALLBACKS: Record<Handoff["fallback"], string> = {
   end: "Apologise; nothing else offered",
 };
 type Hours = Handoff["hours"][number];
-const MOST_HOURS = 14;
+export const MOST_HOURS = 14;
+
+export const applyFallback = (
+  handoff: Handoff,
+  fallback: Handoff["fallback"],
+): Handoff => ({
+  ...handoff,
+  fallback,
+  ...(fallback === "callback" && { callback_allowed: true }),
+});
+
+export const applyCallbackAllowed = (
+  handoff: Handoff,
+  callbackAllowed: boolean,
+): Handoff => ({
+  ...handoff,
+  callback_allowed: callbackAllowed,
+  ...(!callbackAllowed &&
+    handoff.fallback === "callback" && { fallback: "message" }),
+});
 
 /** A whole number from a number input; NaN while it's empty, which the server refuses. */
 const whole = (value: string) =>
@@ -62,7 +81,7 @@ export function CallLimitSection({
         description="At the limit the agent says goodbye and the call ends."
       />
       {limit && (
-        <div className="grid gap-5 pl-6 sm:grid-cols-2">
+        <div className="grid min-w-0 grid-cols-1 gap-5 pl-0 sm:grid-cols-2 sm:pl-6">
           <FormField
             id="call-limit-minutes"
             label="Longest call (minutes)"
@@ -146,38 +165,42 @@ export function HandoffSection({
         label="Offer callers a person"
         description="When they ask, stay unhappy, need an approval, or the agent can't help."
       />
-      <FormField
-        id="handoff-team"
-        label="Team or department"
-        description="Optional: how the agent names who takes over, e.g. “our billing team”."
-      >
-        {(control) => (
-          <Input
-            {...control}
-            maxLength={80}
-            value={handoff.team ?? ""}
-            onChange={(e) => change({ team: e.target.value })}
-          />
-        )}
-      </FormField>
-      <FormField
-        id="handoff-destination"
-        label="Transfer to"
-        description="The number calls are put through to; never read to callers. Transfers need a phone line, which isn't connected yet: until it is, the caller is told the transfer didn't work and offered the fallback."
-      >
-        {(control) => (
-          <Input
-            {...control}
-            maxLength={200}
-            inputMode="tel"
-            value={handoff.destination ?? ""}
-            onChange={(e) => change({ destination: e.target.value })}
-          />
-        )}
-      </FormField>
+      <div className="flex min-w-0 flex-wrap gap-5">
+        <div className="grid min-w-0 w-full grid-cols-1 gap-5 sm:grid-cols-2">
+          <FormField
+            id="handoff-team"
+            label="Team or department"
+            description="Optional: how the agent names who takes over, e.g. “our billing team”."
+          >
+            {(control) => (
+              <Input
+                {...control}
+                maxLength={80}
+                value={handoff.team ?? ""}
+                onChange={(e) => change({ team: e.target.value })}
+              />
+            )}
+          </FormField>
+          <FormField
+            id="handoff-destination"
+            label="Transfer to"
+            description="The number calls are put through to; never read to callers. Transfers need a phone line, which isn't connected yet: until it is, the caller is told the transfer didn't work and offered the fallback."
+          >
+            {(control) => (
+              <Input
+                {...control}
+                maxLength={200}
+                inputMode="tel"
+                value={handoff.destination ?? ""}
+                onChange={(e) => change({ destination: e.target.value })}
+              />
+            )}
+          </FormField>
+        </div>
+      </div>
 
       <fieldset
-        className="grid gap-3"
+        className="grid min-w-0 grid-cols-1 gap-3"
         aria-describedby="handoff-hours-description"
       >
         <legend className="mb-1 font-medium">
@@ -187,10 +210,13 @@ export function HandoffSection({
           None: any time. Hours that close after midnight end the next day.
         </p>
         {handoff.hours.length > 0 && (
-          <ul className="grid gap-4">
+          <ul className="grid min-w-0 grid-cols-1 gap-4">
             {handoff.hours.map((row, i) => (
-              <li key={i} className="grid gap-2 rounded-lg border p-3">
-                <fieldset className="flex flex-wrap gap-x-4 gap-y-2">
+              <li
+                key={i}
+                className="grid min-w-0 grid-cols-1 gap-2 rounded-lg border p-3"
+              >
+                <fieldset className="flex min-w-0 flex-wrap gap-x-4 gap-y-2">
                   <legend className="sr-only">Days, hours {i + 1}</legend>
                   {WEEKDAYS.map((day) => (
                     <label key={day} className="flex items-center gap-1.5">
@@ -331,24 +357,15 @@ export function HandoffSection({
             {...control}
             options={FALLBACKS}
             value={handoff.fallback}
-            onChange={(fallback) =>
-              change({
-                fallback,
-                ...(fallback === "callback" && { callback_allowed: true }),
-              })
-            }
+            onChange={(fallback) => onChange(applyFallback(handoff, fallback))}
           />
         )}
       </FormField>
       <Choice
         id="handoff-callback"
         checked={handoff.callback_allowed}
-        onChange={(callback_allowed) =>
-          change({
-            callback_allowed,
-            ...(!callback_allowed &&
-              handoff.fallback === "callback" && { fallback: "message" }),
-          })
+        onChange={(callbackAllowed) =>
+          onChange(applyCallbackAllowed(handoff, callbackAllowed))
         }
         label="The agent may promise a call back"
         description="Promised call backs appear on the Follow-ups page; nothing calls back by itself."

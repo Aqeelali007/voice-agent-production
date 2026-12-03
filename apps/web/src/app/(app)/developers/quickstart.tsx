@@ -56,9 +56,17 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   }
   return (
     <Button variant="outline" size="sm" onClick={copy} aria-label={label}>
-      {state === "copied" ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
+      {state === "copied" ? (
+        <CheckIcon aria-hidden />
+      ) : (
+        <CopyIcon aria-hidden />
+      )}
       <span aria-live="polite">
-        {state === "copied" ? "Copied" : state === "failed" ? "Couldn't copy" : "Copy"}
+        {state === "copied"
+          ? "Copied"
+          : state === "failed"
+            ? "Couldn't copy"
+            : "Copy"}
       </span>
     </Button>
   );

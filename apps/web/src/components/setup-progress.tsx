@@ -1,12 +1,17 @@
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import Link from "next/link";
 
-import { SETUP_STEPS, type SetupStepId } from "@/lib/setup-progress";
+import {
+  CREATION_STEPS,
+  SETUP_STEPS,
+  type SetupStepId,
+} from "@/lib/setup-progress";
 import { cn } from "@/lib/utils";
 
 /**
  * The setup steps as a row under the page header: a tick (and "done" for screen readers) on finished
- * steps, the current one marked with aria-current. Without an agent yet, the steps aren't links.
+ * steps, the current one marked with aria-current. Without an agent yet, they're the steps of making one,
+ * and aren't links.
  */
 export function SetupProgress({
   agentId,
@@ -15,15 +20,17 @@ export function SetupProgress({
 }: {
   agentId?: string;
   current: SetupStepId;
-  done?: Record<SetupStepId, boolean>;
+  done?: Partial<Record<SetupStepId, boolean>>;
 }) {
+  const steps: readonly { id: SetupStepId; label: string; path?: string }[] =
+    agentId ? SETUP_STEPS : CREATION_STEPS;
   return (
     <nav
       aria-label="Setup steps"
       className="relative shrink-0 overflow-x-auto border-b px-4 py-1.5 md:px-6"
     >
       <ol className="flex items-center gap-0.5 text-sm whitespace-nowrap">
-        {SETUP_STEPS.map((step, i) => {
+        {steps.map((step, i) => {
           const isDone = done?.[step.id] ?? false;
           const here = step.id === current;
           const body = (

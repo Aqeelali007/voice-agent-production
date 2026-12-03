@@ -91,6 +91,12 @@ export function filterLeads(rows: LeadRow[], f: LeadFilters) {
 /** Who to call first: hot leads, then those waiting for a callback, then warm, then cold. */
 export function priorityOrder(rows: LeadRow[]) {
   const rank = (r: LeadRow) =>
-    r.interest === "Hot" ? 0 : r.pendingCallback ? 1 : r.interest === "Warm" ? 2 : 3;
+    r.interest === "Hot"
+      ? 0
+      : r.pendingCallback
+        ? 1
+        : r.interest === "Warm"
+          ? 2
+          : 3;
   return [...rows].sort((a, b) => rank(a) - rank(b) || recent(a, b));
 }

@@ -25,7 +25,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 import type { ShellData } from "./load-shell";
 
-/** The workspace card: its name and who is signed in, with settings and sign-out in its menu. */
+/** The workspace row: its name and who is signed in, with settings and sign-out in its menu. */
 export function WorkspaceSwitcher({
   shell,
 }: {
@@ -34,7 +34,7 @@ export function WorkspaceSwitcher({
   return (
     <SidebarMenu>
       <SidebarMenuItem>
-        <Suspense fallback={<Skeleton className="h-12 w-full rounded-lg" />}>
+        <Suspense fallback={<Skeleton className="h-10 w-full rounded-lg" />}>
           <Switcher shell={shell} />
         </Suspense>
       </SidebarMenuItem>
@@ -52,22 +52,27 @@ function Switcher({ shell }: { shell: Promise<ShellData | null> }) {
         render={
           <SidebarMenuButton
             size="lg"
-            className="border bg-card shadow-xs hover:bg-card aria-expanded:bg-card"
+            className="h-10 gap-2.5 px-1.5 aria-expanded:bg-sidebar-accent"
           />
         }
       >
         <Avatar
           name={data.workspace}
           letters={2}
-          className="size-8 rounded-lg bg-primary text-xs text-primary-foreground"
+          className="size-7 rounded-md bg-primary text-[0.625rem] text-primary-foreground group-data-[collapsible=icon]:size-8"
         />
         <span className="grid min-w-0 flex-1 text-left leading-tight">
-          <span className="truncate font-medium">{data.workspace}</span>
-          <span className="truncate text-xs text-muted-foreground">
+          <span className="truncate text-[0.8125rem] font-medium">
+            {data.workspace}
+          </span>
+          <span className="truncate text-[0.6875rem] text-muted-foreground">
             {data.email}
           </span>
         </span>
-        <ChevronsUpDownIcon aria-hidden className="ml-auto text-muted-foreground" />
+        <ChevronsUpDownIcon
+          aria-hidden
+          className="ml-auto size-3.5! text-muted-foreground"
+        />
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-(--anchor-width) min-w-56">
         <DropdownMenuGroup>

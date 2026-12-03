@@ -11,11 +11,13 @@ import {
   agentVersions,
   auditLogs,
   calls,
+  creationSessions,
   integrationCredentials,
   rateLimits,
   users,
 } from "@/db/schema";
 import { createAgent } from "@/server/agents/agents";
+import { bakeryResponse } from "@/server/builder/bakery-response";
 import { endCall, startCall } from "@/server/calls/calls";
 import { saveIntegration } from "@/server/integrations/integrations";
 import { startingOrganization } from "@/server/organizations";
@@ -203,6 +205,27 @@ describe("data export", () => {
     const other = await workspace();
     const call = await callFrom(1, ws);
     await callFrom(1, other);
+    const making = {
+      id: randomUUID(),
+      status: "ready" as const,
+      response: bakeryResponse(),
+      answers: { payment: { skipped: false, options: ["Cash"], text: "" } },
+      promptEdit: "My own words",
+      runId: randomUUID(),
+      runStartedAt: new Date(),
+    };
+    for (const [{ scope }, description] of [
+      [ws, "We're a bakery."],
+      [other, "Another workspace's own words"],
+    ] as const)
+      await withOrg(scope.organizationId, (tx) =>
+        tx.insert(creationSessions).values({
+          ...making,
+          description,
+          organizationId: scope.organizationId,
+          createdBy: scope.userId,
+        }),
+      );
     const saved = await saveIntegration(ws.scope, undefined, {
       name: "Orders",
       method: "GET",
@@ -224,10 +247,14 @@ describe("data export", () => {
       integrations: [{ name: "Orders", auth: "bearer" }],
     });
     expect(data!.agentVersions).toHaveLength(1);
+    expect(data!.creationSessions).toMatchObject([
+      { ...making, description: "We're a bakery." },
+    ]);
     const text = JSON.stringify(data);
     expect(text).not.toContain("tok_secret_123");
     expect(text).not.toContain(stored!.secret);
     expect(text).not.toContain(other.agentId);
+    expect(text).not.toContain("Another workspace's own words");
     const log = await withOrg(ws.scope.organizationId, (tx) =>
       tx
         .select()

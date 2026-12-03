@@ -53,4 +53,46 @@ describe("call quality on the call page", () => {
     expect(html).toContain("Not checked yet");
     expect(html).not.toContain("No promises found");
   });
+
+  test("keeps the quality hierarchy without an overall score and at 320-safe classes", () => {
+    const html = renderToStaticMarkup(
+      <CallQuality
+        measured={[
+          {
+            check: "finished",
+            verdict: "pass",
+            evidence: "The agent ended the call.",
+          },
+          { check: "tools", verdict: "fail", evidence: "One tool failed." },
+          {
+            check: "handoff",
+            verdict: "not_applicable",
+            evidence: "No transfer was asked for.",
+          },
+        ]}
+        judged={[
+          {
+            item: "objective",
+            verdict: "pass",
+            evidence: "The need was resolved.",
+          },
+        ]}
+        judgedNote="unused"
+        followUps={null}
+      />,
+    );
+
+    expect(html.indexOf("Measured from the call")).toBeLessThan(
+      html.indexOf("Judged by AI"),
+    );
+    expect(html).toContain("Pass");
+    expect(html).toContain("Fail");
+    expect(html).toContain("Doesn&#x27;t apply");
+    expect(html).toContain("Promised follow-ups done");
+    expect(html).toContain("grid-cols-1");
+    expect(html).toContain("sm:grid-cols");
+    expect(html).toContain("min-w-0");
+    expect(html).toContain("wrap-break-word");
+    expect(html).not.toMatch(/overall score/i);
+  });
 });

@@ -80,12 +80,10 @@ describe("changes between versions", () => {
     ).toEqual([]);
 
     const after = gasSpec(); // listening sounds on, అండి, LPG
+    // Settings calls no longer use aren't named.
     after.speech!.match_caller_pace = false;
     after.speech!.backchannel.cooldown_secs = 20;
     expect(changesBetween(before, after)).toEqual([
-      "Speech delivery: listening sounds turned on",
-      "Speech delivery: when listening sounds play changed",
-      "Speech delivery: matching the caller's pace turned off",
       "Speech delivery: how to address callers changed",
       "Pronunciation added: “LPG”",
     ]);
@@ -96,6 +94,100 @@ describe("changes between versions", () => {
     expect(changesBetween(after, before)).toContain(
       "Pronunciation removed: “LPG”",
     );
+  });
+
+  describe("the prompt", () => {
+    const before =
+      "## Role\nYou answer calls.\n\n## Business rules\n- Be kind.\n- Never guess.\n\n## Tone\nWarm.";
+    const changed = (
+      after: string | undefined,
+      from: string | undefined = before,
+    ) =>
+      changesBetween(
+        { ...gasSpec(), prompt: from },
+        { ...gasSpec(), prompt: after },
+      );
+
+    test("each line removed or added is named, in order, with its section", () => {
+      expect(
+        changed(
+          before
+            .replace("You answer", "మీరు answer")
+            .replace("- Be kind.\n", "")
+            .replace("Warm.", "Warm.\nQuick."),
+        ),
+      ).toEqual([
+        "Prompt (Role) removed: “You answer calls.”",
+        "Prompt (Role) added: “మీరు answer calls.”",
+        "Prompt (Business rules) removed: “- Be kind.”",
+        "Prompt (Tone) added: “Quick.”",
+      ]);
+    });
+
+    test("a moved or repeated line shows, though its text was there before", () => {
+      const moved = changed(
+        before.replace(
+          "- Be kind.\n- Never guess.",
+          "- Never guess.\n- Be kind.",
+        ),
+      );
+      expect(moved).toHaveLength(2);
+      expect(moved[0]!.replace("removed", "added")).toBe(
+        moved[1]!.replace("removed", "added"),
+      );
+      expect(changed(`${before}\nWarm.`)).toEqual([
+        "Prompt (Tone) added: “Warm.”",
+      ]);
+      expect(changed(before, `${before}\nWarm.`)).toEqual([
+        "Prompt (Tone) removed: “Warm.”",
+      ]);
+    });
+
+    test("headings, spacing, and a prompt that's new", () => {
+      expect(changed(before.replace("## Tone", "## Manner"))).toEqual([
+        "Prompt removed: “## Tone”",
+        "Prompt added: “## Manner”",
+      ]);
+      expect(changed(before.replaceAll("\n\n", "\n"))).toEqual([
+        "Prompt: only its spacing changed",
+      ]);
+      expect(changed(before)).toEqual([]);
+      expect(
+        changesBetween(gasSpec(), { ...gasSpec(), prompt: "One.\nTwo." }),
+      ).toEqual(["Prompt added: “One.”", "Prompt added: “Two.”"]);
+    });
+
+    test("the longest prompt, with nothing in common, is still compared quickly", () => {
+      const lines = (letter: string) =>
+        Array.from({ length: 6000 }, () => letter).join("\n");
+      const start = performance.now();
+      expect(changed(lines("b"), lines("a"))).toHaveLength(12_000);
+      expect(performance.now() - start).toBeLessThan(5000);
+    });
+
+    test("parts the prompt replaces are called a summary, but only for agents with one", () => {
+      const without = gasSpec();
+      const edited = {
+        ...without,
+        agent: { ...without.agent, purpose: "Sell gas" },
+        personality: { ...without.personality, tone: "brisk" },
+        objectives: [...without.objectives, "Upsell"],
+      };
+      const parts = [
+        "Purpose changed",
+        "Personality changed",
+        "Objective added: “Upsell”",
+      ];
+      expect(changesBetween(without, edited)).toEqual(parts);
+      expect(
+        changesBetween(
+          { ...without, prompt: before },
+          { ...edited, prompt: before },
+        ),
+      ).toEqual(
+        parts.map((p) => `${p} (only a summary: calls follow the prompt)`),
+      );
+    });
   });
 
   test("the call time limit and human handoff are named when they change", () => {

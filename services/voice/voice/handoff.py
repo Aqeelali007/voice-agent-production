@@ -40,8 +40,8 @@ class Transfer(Protocol):
 
 
 class NoTelephony:
-    """shortcut: browser calls only, no telephony provider, so every transfer fails as not available; put the
-    provider's transfer (and its success callback) behind Transfer when phone calls come."""
+    """Browser and test calls: no phone line, so every transfer fails as not available. Phone calls use
+    voice/vobiz.py's VobizTransfer."""
 
     async def transfer(self, destination, summary, transcript) -> TransferResult:
         return TransferResult(False, "No phone line is connected, so calls can't be transferred yet.")
@@ -57,7 +57,7 @@ async def run_transfer(
     except TimeoutError:
         return TransferResult(False, f"No one took the call within {handoff.max_wait_secs} seconds.")
     except Exception as error:
-        logger.warning(f"transfer failed: {error!r}")
+        logger.warning(f"transfer failed: {type(error).__name__}")  # never a repr: it could hold a request
         return TransferResult(False, "The transfer didn't go through.")
 
 

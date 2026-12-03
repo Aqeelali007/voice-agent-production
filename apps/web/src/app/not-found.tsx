@@ -17,7 +17,7 @@ export default function NotFound() {
           <EmptyMedia variant="icon">
             <SearchXIcon />
           </EmptyMedia>
-          <h1 className="text-lg font-medium">This page doesn&apos;t exist</h1>
+          <h1 className="text-2xl">This page doesn&apos;t exist</h1>
           <EmptyDescription>
             It may have been deleted, or the link is wrong.
           </EmptyDescription>

@@ -11,7 +11,6 @@ import {
   deployVersionAction,
   restoreVersionAction,
 } from "@/app/(app)/agents/actions";
-import { ButtonLink } from "@/components/button-link";
 import { ConfirmButton } from "@/components/confirm-button";
 import { PageBody } from "@/components/page";
 import { Card, CardHeader, CardRows, CardTitle } from "@/components/ui/card";
@@ -19,8 +18,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { agentTypeLabel, formatDateTime } from "@/lib/format";
 import { changesBetween } from "@/lib/versions";
 import { getAgent } from "@/server/agents/agents";
-import { live } from "@/server/agents/approval";
-import { getBuilder } from "@/server/builder/builder";
+import { live, phoneAgentProblem } from "@/server/agents/approval";
 import { requireOrg } from "@/server/tenancy";
 
 export const metadata: Metadata = { title: "Settings" };
@@ -50,9 +48,9 @@ async function Settings({
   const parsed = z.uuid().safeParse(id);
   if (!parsed.success) notFound();
   const scope = await requireOrg();
-  const [found, builder] = await Promise.all([
+  const [found, phoneProblem] = await Promise.all([
     getAgent(scope, parsed.data),
-    getBuilder(scope, parsed.data),
+    phoneAgentProblem(scope, parsed.data),
   ]);
   if (!found) notFound();
   const { agent, versions, spec } = found;
@@ -106,6 +104,11 @@ async function Settings({
             <span className="text-muted-foreground">
               Every change makes a new draft; approved versions never change.
             </span>
+            {phoneProblem && (
+              <span role="note" className="text-muted-foreground">
+                {phoneProblem}
+              </span>
+            )}
           </CardHeader>
           <CardRows>
             {versions.toReversed().map((v) => {
@@ -138,7 +141,7 @@ async function Settings({
                         {changes.length === 1 ? "" : "s"} from version{" "}
                         {previous!.number}
                       </summary>
-                      <ul className="list-disc pt-1 pl-5">
+                      <ul className="list-disc pt-1 pl-5 wrap-break-word">
                         {changes.map((change, i) => (
                           <li key={i}>{change}</li>
                         ))}
@@ -151,6 +154,7 @@ async function Settings({
                       canSwitch && (
                         <ConfirmButton
                           variant="default"
+                          disabled={Boolean(phoneProblem)}
                           label={`Use version ${v.number}…`}
                           warning={
                             isLive
@@ -188,23 +192,6 @@ async function Settings({
             <CardTitle>Danger zone</CardTitle>
           </CardHeader>
           <CardRows>
-            {builder && (
-              <li className="flex flex-wrap items-center gap-3">
-                <div className="min-w-0 flex-1">
-                  <p className="font-medium">Rebuild</p>
-                  <p className="text-muted-foreground">
-                    Change the description in the AI builder and generate a new
-                    draft. Calls keep using the approved version.
-                  </p>
-                </div>
-                <ButtonLink
-                  href={`/agents/${agent.id}/builder`}
-                  variant="outline"
-                >
-                  Open the builder
-                </ButtonLink>
-              </li>
-            )}
             <li className="flex flex-wrap items-center gap-3">
               <div className="min-w-0 flex-1">
                 <p className="font-medium">Archive</p>

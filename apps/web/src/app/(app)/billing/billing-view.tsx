@@ -4,13 +4,9 @@ import { InfoIcon, ReceiptTextIcon } from "lucide-react";
 import { useState } from "react";
 
 import { ButtonLink } from "@/components/button-link";
+import { SampleBadge } from "@/components/sample-badge";
 import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardAction,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardAction, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Empty,
   EmptyContent,
@@ -30,22 +26,33 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { formatSeconds } from "@/lib/format";
+import type { CreditKind } from "@/db/schema";
+import { formatCredits, formatPaise } from "@/lib/credits";
+import { formatDate, formatDateTime, formatSeconds } from "@/lib/format";
 import {
   RUPEES_PER_CREDIT,
   SAMPLE_AGENT,
   SAMPLE_CALLS,
-  SAMPLE_CREDITS,
   type Tier,
   TIERS,
 } from "@/lib/sample/data";
-import { callTotals, creditSummary, talkTimeLeft } from "@/lib/sample/derive";
+import { callTotals } from "@/lib/sample/derive";
 import { formatRupees } from "@/lib/sample/topup";
+import type { creditOverview } from "@/server/billing/credits";
 
-// Credits & billing, from sample data until billing has a backend: the balance and spending, a statement, and
-// what calls cost. Prices in ₹; one credit is RUPEES_PER_CREDIT rupees.
+// Credits & billing: the workspace's real balance, spending and statement (its credit ledger), and, from sample
+// data until calls are charged, spending by employee and what calls cost. One credit is ₹1.
 
-const SUMMARY = creditSummary(SAMPLE_CALLS, SAMPLE_CREDITS);
+type Credits = Awaited<ReturnType<typeof creditOverview>>;
+
+const KIND_LABELS: Record<CreditKind, string> = {
+  topup: "Top-up",
+  number_purchase: "Phone number",
+  number_renewal: "Phone number renewal",
+  refund: "Refund",
+  adjustment: "Adjustment",
+  call_minutes: "Call",
+};
 const RANGES = [
   { value: "1", label: "24 hours" },
   { value: "7", label: "7 days" },
@@ -53,59 +60,51 @@ const RANGES = [
 ] as const;
 type Range = (typeof RANGES)[number]["value"];
 
-const credits = (n: number) => `${n} credit${n === 1 ? "" : "s"}`;
-const ago = (days: number) =>
-  days === 0 ? "Today" : days === 1 ? "Yesterday" : `${days} days ago`;
+const credits = (paise: number) =>
+  `${formatCredits(paise)} credit${paise === 100 ? "" : "s"}`;
 
-export function BillingView() {
+export function BillingView({
+  credits: account,
+  pricing,
+}: {
+  credits: Credits;
+  pricing: { paisePerMinute: number; minMinutes: number } | null; // null: no call price set yet
+}) {
   const [range, setRange] = useState<Range>("30");
   const inRange = SAMPLE_CALLS.filter((c) => c.daysAgo < Number(range));
   const totals = callTotals(inRange);
   const employees = [{ ...SAMPLE_AGENT, ...totals }]; // one employee in the sample workspace
-  const minutesLeft = Math.floor(
-    talkTimeLeft(SUMMARY.balance, SAMPLE_AGENT.tier),
-  );
-
-  const statement = [
-    ...SAMPLE_CALLS.map((c) => ({
-      id: c.id,
-      when: `${ago(c.daysAgo)}, ${c.time}`,
-      order: c.daysAgo * 1e4 - Number(c.time.replace(":", "")),
-      what: `Call with ${c.contact} (${formatSeconds(c.talkSeconds)})`,
-      credits: -c.credits,
-    })),
-    {
-      id: "topup",
-      when: ago(SAMPLE_CREDITS.lastTopUp.daysAgo),
-      order: SAMPLE_CREDITS.lastTopUp.daysAgo * 1e4,
-      what: `Top-up, ${formatRupees(SAMPLE_CREDITS.lastTopUp.rupees)}`,
-      credits: SAMPLE_CREDITS.lastTopUp.credits,
-    },
-  ].sort((a, b) => a.order - b.order);
 
   return (
-    <div className="flex flex-col gap-4">
-      <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Tile label="Balance" value={credits(SUMMARY.balance)}>
-          {SUMMARY.low && <Badge variant="warning">Low balance</Badge>}
-          <span>
-            About {minutesLeft} min of {SAMPLE_AGENT.tier} talk
-          </span>
-        </Tile>
-        <Tile label="Spent in 24 hours" value={credits(SUMMARY.spent24h)}>
-          {formatRupees(SUMMARY.spent24h * RUPEES_PER_CREDIT)}
-        </Tile>
-        <Tile label="Spent in 30 days" value={credits(SUMMARY.spent30d)}>
-          {formatRupees(SUMMARY.spent30d * RUPEES_PER_CREDIT)}
-        </Tile>
-        <Tile
-          label="Last top-up"
-          value={credits(SAMPLE_CREDITS.lastTopUp.credits)}
-        >
-          {formatRupees(SAMPLE_CREDITS.lastTopUp.rupees)} ·{" "}
-          {ago(SAMPLE_CREDITS.lastTopUp.daysAgo).toLowerCase()}
-        </Tile>
-      </dl>
+    <div className="flex min-w-0 flex-col gap-4">
+      {/* one panel, figures split by hairlines: each draws its top and left edge, the panel clips the outer ones */}
+      <div className="min-w-0 overflow-hidden rounded-xl border bg-card shadow-elevated">
+        <dl className="-mt-px -ml-px grid min-w-0 grid-cols-2 lg:grid-cols-4">
+          <Tile label="Balance" value={credits(account.balancePaise)}>
+            {account.balancePaise === 0 && (
+              <Badge variant="warning">No credits</Badge>
+            )}
+            {formatPaise(account.balancePaise)}
+          </Tile>
+          <Tile
+            label="Spent in 24 hours"
+            value={credits(account.spent24hPaise)}
+          >
+            {formatPaise(account.spent24hPaise)}
+          </Tile>
+          <Tile label="Spent in 30 days" value={credits(account.spent30dPaise)}>
+            {formatPaise(account.spent30dPaise)}
+          </Tile>
+          <Tile
+            label="Last top-up"
+            value={
+              account.lastTopUp ? credits(account.lastTopUp.paise) : "None yet"
+            }
+          >
+            {account.lastTopUp && formatDate(account.lastTopUp.at)}
+          </Tile>
+        </dl>
+      </div>
 
       <Tabs defaultValue="overview">
         <TabsList>
@@ -115,11 +114,12 @@ export function BillingView() {
         </TabsList>
 
         <TabsContent value="overview">
-          <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
+          <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
             <Card className="min-w-0">
               <CardHeader>
                 <CardTitle>Spending by employee</CardTitle>
-                <CardAction>
+                <CardAction className="flex items-center gap-2">
+                  <SampleBadge />
                   <SegmentedControl
                     aria-label="Spending period"
                     options={RANGES}
@@ -128,7 +128,7 @@ export function BillingView() {
                   />
                 </CardAction>
               </CardHeader>
-              <dl className="grid grid-cols-3 gap-3 p-4">
+              <dl className="grid grid-cols-3 gap-2 p-4 sm:gap-3">
                 <MiniTile label="Calls" value={totals.calls} />
                 <MiniTile
                   label="Talk time"
@@ -199,39 +199,78 @@ export function BillingView() {
               </Table>
             </Card>
 
-            <Card className="h-fit">
-              <CardHeader>
-                <CardTitle>What calls cost</CardTitle>
-              </CardHeader>
-              <ul className="divide-y">
-                {(Object.keys(TIERS) as Tier[]).map((tier) => (
-                  <li
-                    key={tier}
-                    className="flex items-baseline justify-between px-4 py-3"
-                  >
-                    <span className="font-medium">{tier} voices</span>
-                    <span className="tabular-nums">
-                      {formatRupees(
-                        TIERS[tier].creditsPerMinute * RUPEES_PER_CREDIT,
-                      )}
-                      <span className="text-muted-foreground"> / min</span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <div className="m-4 mt-0 flex gap-2 rounded-lg bg-muted p-3">
-                <InfoIcon
-                  aria-hidden
-                  className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                />
-                <ul className="flex flex-col gap-1 text-muted-foreground">
-                  <li>One credit is {formatRupees(RUPEES_PER_CREDIT)}.</li>
-                  <li>Credits are used by the second while a call is talking.</li>
-                  <li>Each call uses at least 3 credits.</li>
-                  <li>When credits run out, calls pause until you add more.</li>
+            {pricing ? (
+              <Card className="h-fit">
+                <CardHeader>
+                  <CardTitle>What calls cost</CardTitle>
+                </CardHeader>
+                <p className="flex items-baseline justify-between px-4 py-3">
+                  <span className="font-medium">Calls on numbers from us</span>
+                  <span className="tabular-nums">
+                    {formatPaise(pricing.paisePerMinute)}
+                    <span className="text-muted-foreground"> / min</span>
+                  </span>
+                </p>
+                <div className="m-4 mt-0 flex gap-2 rounded-lg bg-muted p-3">
+                  <InfoIcon
+                    aria-hidden
+                    className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                  />
+                  <ul className="flex flex-col gap-1 text-muted-foreground">
+                    <li>Charged from your credits per started minute.</li>
+                    <li>
+                      A call starts only with at least{" "}
+                      {formatPaise(pricing.minMinutes * pricing.paisePerMinute)}{" "}
+                      ({pricing.minMinutes} minutes) of credits.
+                    </li>
+                    <li>
+                      Calls on your own Vobiz account aren&apos;t charged here.
+                    </li>
+                  </ul>
+                </div>
+              </Card>
+            ) : (
+              <Card className="h-fit">
+                <CardHeader>
+                  <CardTitle>What calls cost</CardTitle>
+                  <CardAction>
+                    <SampleBadge />
+                  </CardAction>
+                </CardHeader>
+                <ul className="divide-y">
+                  {(Object.keys(TIERS) as Tier[]).map((tier) => (
+                    <li
+                      key={tier}
+                      className="flex items-baseline justify-between px-4 py-3"
+                    >
+                      <span className="font-medium">{tier} voices</span>
+                      <span className="tabular-nums">
+                        {formatRupees(
+                          TIERS[tier].creditsPerMinute * RUPEES_PER_CREDIT,
+                        )}
+                        <span className="text-muted-foreground"> / min</span>
+                      </span>
+                    </li>
+                  ))}
                 </ul>
-              </div>
-            </Card>
+                <div className="m-4 mt-0 flex gap-2 rounded-lg bg-muted p-3">
+                  <InfoIcon
+                    aria-hidden
+                    className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                  />
+                  <ul className="flex flex-col gap-1 text-muted-foreground">
+                    <li>One credit is {formatRupees(RUPEES_PER_CREDIT)}.</li>
+                    <li>
+                      Credits are used by the second while a call is talking.
+                    </li>
+                    <li>Each call uses at least 3 credits.</li>
+                    <li>
+                      When credits run out, calls pause until you add more.
+                    </li>
+                  </ul>
+                </div>
+              </Card>
+            )}
           </div>
         </TabsContent>
 
@@ -239,7 +278,7 @@ export function BillingView() {
           <Card>
             <Table>
               <caption className="sr-only">
-                Statement: top-ups and calls, newest first
+                Statement: top-ups and spending, newest first
               </caption>
               <TableHeader>
                 <TableRow>
@@ -251,20 +290,34 @@ export function BillingView() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {statement.map((row) => (
+                {account.entries.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={3} className="text-muted-foreground">
+                      Nothing yet. Top-ups and what credits are spent on will
+                      show here.
+                    </TableCell>
+                  </TableRow>
+                )}
+                {account.entries.map((row) => (
                   <TableRow key={row.id}>
                     <TableCell className="whitespace-nowrap text-muted-foreground">
-                      {row.when}
+                      <time dateTime={row.at.toISOString()}>
+                        {formatDateTime(row.at)}
+                      </time>
                     </TableCell>
-                    <TableCell>{row.what}</TableCell>
+                    <TableCell>
+                      {row.description ?? KIND_LABELS[row.kind]}
+                    </TableCell>
                     <TableCell
                       className={
-                        row.credits > 0
+                        row.paise > 0
                           ? "text-right text-success tabular-nums"
                           : "text-right tabular-nums"
                       }
                     >
-                      {row.credits > 0 ? `+${row.credits}` : `−${-row.credits}`}
+                      {row.paise > 0
+                        ? `+${formatCredits(row.paise)}`
+                        : `−${formatCredits(-row.paise)}`}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -307,9 +360,11 @@ function Tile({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-1 rounded-xl border bg-card p-4 shadow-xs">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="text-2xl font-semibold">{value}</dd>
+    <div className="flex min-w-0 flex-col gap-1 border-t border-l px-4 py-4 sm:px-5">
+      <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
+      <dd className="truncate text-2xl font-semibold tracking-tight tabular-nums">
+        {value}
+      </dd>
       <dd className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         {children}
       </dd>
@@ -319,9 +374,9 @@ function Tile({
 
 function MiniTile({ label, value }: { label: string; value: string | number }) {
   return (
-    <div className="rounded-lg bg-muted px-3 py-2">
+    <div className="min-w-0 rounded-lg border bg-muted/30 px-3 py-2">
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="font-semibold tabular-nums">{value}</dd>
+      <dd className="truncate font-semibold tabular-nums">{value}</dd>
     </div>
   );
 }

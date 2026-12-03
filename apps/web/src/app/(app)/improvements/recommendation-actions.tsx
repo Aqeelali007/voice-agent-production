@@ -81,9 +81,8 @@ export function RecommendationActions({
             </div>
           </details>
           <p className="text-muted-foreground">
-            Approving adds the change to a new draft version. Scenario tests
-            aren&apos;t run automatically: run them on the Review page before
-            approving that version.
+            Approving adds the change to a new draft version. Approve that
+            version on the Review page to put it in use.
           </p>
           <Button
             type="submit"
@@ -127,8 +126,7 @@ export function RecommendationActions({
         {error ??
           (approved.done && (
             <>
-              {approved.done} Scenario tests aren&apos;t run automatically: run
-              them and approve it on the{" "}
+              {approved.done} Approve it on the{" "}
               <Link
                 href={`/agents/${agentId}/review`}
                 className="underline underline-offset-4"

@@ -7,6 +7,7 @@ import {
 } from "@voice/agent-config";
 import { z } from "zod";
 
+import { LONGEST_ANSWER } from "@/lib/creation";
 import {
   COMMITMENT_TYPES,
   type CommitmentType,
@@ -208,11 +209,183 @@ export const Draft = z.object({
     }),
   ),
   outcome_fields: z.array(Param).describe("What to record about each call"),
-  test_scenarios: z.array(
-    z.object({ name: z.string(), caller: z.string(), expect: z.string() }),
-  ),
 });
 export type Draft = z.infer<typeof Draft>;
+
+// A new agent's one response (below) is read leniently: its only call isn't spent again over a missing
+// value, a capital letter or a stray null. A description goes on the inner schema, and each field is its
+// own instance: the SDK turns anything shared into a $ref, which loses the description.
+const line = (about?: string) =>
+  z.preprocess(
+    (v) => (typeof v === "string" ? v.trim() : ""),
+    about ? z.string().describe(about) : z.string(),
+  );
+const flag = () => z.preprocess((v) => v === true || v === "true", z.boolean());
+const count = (about: string) =>
+  z.preprocess((v) => Number(v) || 0, z.number().describe(about));
+const list = <T extends z.ZodType>(item: T) =>
+  z.preprocess((v) => (Array.isArray(v) ? v : []), z.array(item));
+/** One of the values however it's capitalised or punctuated; anything else is `other`, if there is one. */
+const read = <T extends string>(values: readonly T[], v: unknown) => {
+  const plain = (s: unknown) =>
+    String(s)
+      .toLowerCase()
+      .replace(/[^a-z]/g, "");
+  return values.find((value) => plain(value) === plain(v));
+};
+const oneOf = <T extends string>(values: readonly T[], other?: T) =>
+  z.preprocess((v) => read(values, v) ?? other ?? v, z.enum(values));
+
+export const QUESTION_TOPICS = [
+  "products",
+  "services",
+  "policies",
+  "order_process",
+  "customer_handling",
+  "business_rules",
+  "responsibilities",
+] as const;
+
+/** Part of the prompt: each item, and the one step it depends on ("" for none). */
+const items = () => list(z.object({ text: line(), step: line() }));
+const params = () =>
+  list(
+    z.object({
+      name: line(),
+      type: oneOf(["string", "number", "boolean"], "string"),
+      description: line(),
+      required: flag(),
+    }),
+  );
+
+/**
+ * Everything the one generation call returns (build-agent.ts makes it an agent). No field is nullable,
+ * optional or a union: Claude allows at most 16 unions in a request. Empty values are "", [] or 0. It's
+ * stored as JSON, and parsing it again changes nothing.
+ */
+export const GeneratedAgent = z.object({
+  questions: list(
+    z.object({
+      id: line("Unique, in snake_case"),
+      topic: oneOf(QUESTION_TOPICS, "business_rules"),
+      question: line(),
+      detail: line("What's asked about, as a short noun phrase"),
+      multiple: flag(),
+      options: list(
+        z.object({
+          label: line(),
+          rule: line("What choosing it means for the agent"),
+          turns_off: list(line("A step id")),
+        }),
+      ),
+      skip_turns_off: list(line("A step id")),
+    }),
+  ),
+  agent: z.object({
+    name: line("At most 80 characters"),
+    type: oneOf(AGENT_TYPES, "custom"),
+    description: line(),
+    purpose: line(),
+  }),
+  personality: z.object({
+    tone: line(),
+    style: line(),
+    formality: oneOf(["casual", "neutral", "formal"], "neutral"),
+  }),
+  language: oneOf(LANGUAGES),
+  other_languages: z.preprocess(
+    (v) => (Array.isArray(v) ? v.flatMap((l) => read(LANGUAGES, l) ?? []) : []),
+    z.array(z.enum(LANGUAGES)),
+  ),
+  // The call start is added in code, so one the model adds anyway is dropped.
+  steps: z.preprocess(
+    (v) =>
+      Array.isArray(v)
+        ? v.filter((step) => !read(["call_start"], step?.type))
+        : [],
+    z.array(
+      z.object({
+        id: line("Unique, in snake_case"),
+        type: oneOf(NODE_TYPES.filter((t) => t !== "call_start")),
+        name: line(),
+        purpose: line(),
+        instructions: line(),
+        say: line(),
+        expects: line(),
+        fields: list(
+          z.object({
+            name: line(),
+            description: line(),
+            type: oneOf(
+              ["text", "number", "date", "time", "phone", "email"],
+              "text",
+            ),
+            required: flag(),
+          }),
+        ),
+        tool: line("The id of the tool it runs"),
+        timeout_secs: count("From 1 to 600, or 0 for the usual"),
+        max_retries: count("From 1 to 5, or 0 for the usual"),
+        exits: list(
+          z.object({
+            to: line("The id of the step it leads to"),
+            kind: oneOf(EDGE_KINDS),
+            condition: line(),
+          }),
+        ),
+      }),
+    ),
+  ),
+  tools: list(
+    z.object({
+      id: line(),
+      name: line(),
+      description: line(),
+      parameters: params(),
+    }),
+  ),
+  role: line(),
+  tone_notes: line(),
+  goals: items(),
+  responsibilities: items(),
+  business_details: items(),
+  scenarios: items(),
+  business_rules: items(),
+  handover: items(),
+  post_call_actions: list(
+    z.object({
+      type: oneOf(["summary", "webhook", "tool"], "summary"),
+      description: line(),
+      tool: line(),
+    }),
+  ),
+  outcome_fields: params(),
+});
+export type GeneratedAgent = z.infer<typeof GeneratedAgent>;
+
+export { LONGEST_ANSWER };
+export const LONGEST_OPTION = 200;
+export const MOST_OPTIONS = 20;
+
+/**
+ * The owner's answers by question id. A question counts as skipped if it's marked so, isn't here, or has
+ * neither a chosen option (by label) nor typed text. Unknown ids and options are ignored.
+ */
+export const Answers = z
+  .record(
+    z.string().max(100),
+    z.strictObject({
+      skipped: z.boolean(),
+      options: z.array(z.string().max(LONGEST_OPTION)).max(MOST_OPTIONS),
+      text: z.string().max(LONGEST_ANSWER, {
+        error: `An answer can have up to ${LONGEST_ANSWER} characters.`,
+      }),
+    }),
+  )
+  .refine((answers) => Object.keys(answers).length <= 20, {
+    error: "There are too many answers.",
+  });
+export type Answers = z.infer<typeof Answers>;
 
 /** Ids must be lowercase snake_case; the model mostly complies, and this makes it certain. */
 export function toId(raw: string) {
@@ -303,30 +476,13 @@ export function toAgentSpec(
       tool: a.tool ? toId(a.tool) : undefined,
     })),
     outcome_schema: objectSchema(draft.outcome_fields),
-    test_scenarios: draft.test_scenarios,
+    test_scenarios: [], // the spec keeps the field; nothing fills or reads it any more
   };
 }
 
 /** A call's summary for the business (src/server/calls/). */
 export const CallSummary = z.object({
   summary: z.string().describe("Two or three plain sentences in English"),
-});
-
-/** The judge's verdict on one scenario test's call (src/server/scenarios/). */
-export const Judgement = z.object({
-  reason: z
-    .string()
-    .describe("One or two plain sentences for the business owner"),
-  verdict: z.enum(["pass", "fail", "critical"]),
-  // Missing or not text: none (a judgement without a suggestion is still a judgement).
-  suggestion: z.preprocess(
-    (text) => (typeof text === "string" ? text : ""),
-    z
-      .string()
-      .describe(
-        "For a fail or critical: what to change in the agent to fix it, in one plain sentence; empty for a pass",
-      ),
-  ),
 });
 
 /** One of the AI's quality verdicts on a call (lib/quality.ts), with its evidence. */

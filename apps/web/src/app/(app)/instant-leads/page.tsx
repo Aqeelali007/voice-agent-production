@@ -28,9 +28,21 @@ const NEEDS_SOURCES =
   "Lead sources (your website forms, ads and CRM) and phone calling aren't connected to your workspace yet.";
 
 const HOW_IT_WORKS = [
-  { icon: PlugIcon, title: "Connect a source", text: "Your website form, ads or CRM sends each new lead here." },
-  { icon: ZapIcon, title: "We call in seconds", text: "Your instant-lead employee rings them while they're still interested." },
-  { icon: InboxIcon, title: "Results land in Leads", text: "Each call's outcome and what the lead said, ready for your team." },
+  {
+    icon: PlugIcon,
+    title: "Connect a source",
+    text: "Your website form, ads or CRM sends each new lead here.",
+  },
+  {
+    icon: ZapIcon,
+    title: "We call in seconds",
+    text: "Your instant-lead employee rings them while they're still interested.",
+  },
+  {
+    icon: InboxIcon,
+    title: "Results land in Leads",
+    text: "Each call's outcome and what the lead said, ready for your team.",
+  },
 ];
 
 const connect = (
@@ -62,7 +74,8 @@ export default function InstantLeadsPage() {
                 <div className="min-w-0 flex-1">
                   <p className="font-medium">Add an instant-lead employee</p>
                   <p className="text-muted-foreground">
-                    It calls each new lead as soon as they arrive. Describe the job and the builder sets it up.
+                    It calls each new lead as soon as they arrive. Describe the
+                    job and the builder sets it up.
                   </p>
                 </div>
                 <ButtonLink href="/agents/new" variant="outline" size="sm">

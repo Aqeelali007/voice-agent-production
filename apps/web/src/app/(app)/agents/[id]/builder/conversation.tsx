@@ -36,7 +36,7 @@ export function Conversation({
     {},
   );
   const pending = sending || retrying;
-  const error = (retrying ? undefined : retryState.error) ?? sendState.error;
+  const error = pending ? undefined : (retryState.error ?? sendState.error);
   const unanswered = !pending && messages.at(-1)?.role === "user";
 
   const end = useRef<HTMLLIElement>(null);
@@ -47,17 +47,17 @@ export function Conversation({
   return (
     <section
       aria-label="Conversation with the builder"
-      className="flex min-h-0 flex-col rounded-xl border bg-card"
+      className="flex min-h-[22rem] min-w-0 w-full flex-col overflow-hidden rounded-xl border bg-card sm:min-h-[26rem] lg:h-full"
     >
       <ol
         aria-live="polite"
-        className="flex min-h-64 flex-1 flex-col gap-3 overflow-y-auto p-4"
+        className="flex min-h-64 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3 sm:p-4"
       >
         {shown.map((m, i) =>
           m.role === "user" ? (
             <li
               key={i}
-              className="ml-auto max-w-[85%] rounded-xl rounded-br-sm bg-primary px-3 py-2 whitespace-pre-wrap text-primary-foreground"
+              className="ml-auto max-w-[85%] min-w-0 wrap-break-word rounded-xl rounded-br-sm bg-primary px-3 py-2 whitespace-pre-wrap text-primary-foreground"
             >
               <span className="sr-only">You: </span>
               {m.text}
@@ -65,13 +65,13 @@ export function Conversation({
           ) : (
             <li
               key={i}
-              className="flex max-w-[85%] gap-2 rounded-xl rounded-bl-sm bg-muted px-3 py-2 whitespace-pre-wrap"
+              className="flex max-w-[85%] min-w-0 gap-2 wrap-break-word rounded-xl rounded-bl-sm bg-muted px-3 py-2 whitespace-pre-wrap"
             >
               <SparklesIcon
                 className="mt-0.5 size-4 shrink-0 text-primary"
                 aria-hidden
               />
-              <span>
+              <span className="min-w-0 wrap-break-word">
                 <span className="sr-only">Builder: </span>
                 {m.text}
               </span>
@@ -79,7 +79,7 @@ export function Conversation({
           ),
         )}
         {pending && (
-          <li className="flex w-fit gap-2 rounded-xl rounded-bl-sm bg-muted px-3 py-2 text-muted-foreground">
+          <li className="flex min-w-0 w-fit max-w-full gap-2 wrap-break-word rounded-xl rounded-bl-sm bg-muted px-3 py-2 text-muted-foreground">
             <SparklesIcon
               className="mt-0.5 size-4 shrink-0 text-primary motion-safe:animate-pulse"
               aria-hidden
@@ -90,20 +90,25 @@ export function Conversation({
         <li ref={end} aria-hidden className="h-0" />
       </ol>
 
-      <div className="flex flex-col gap-2 border-t p-3">
+      <div className="flex min-w-0 flex-col gap-2 border-t bg-background/40 p-3">
         {error && (
-          <p role="alert" className="text-destructive">
+          <p role="alert" className="min-w-0 wrap-break-word text-destructive">
             {error}
           </p>
         )}
         {unanswered && (
-          <form action={retry}>
-            <Button type="submit" variant="outline" size="sm">
+          <form action={retry} className="min-w-0">
+            <Button
+              type="submit"
+              variant="outline"
+              size="sm"
+              className="w-full sm:w-auto"
+            >
               Ask the builder again
             </Button>
           </form>
         )}
-        <form action={send} className="flex items-end gap-2">
+        <form action={send} className="flex min-w-0 items-end gap-2">
           <label htmlFor="message" className="sr-only">
             Message to the builder
           </label>
@@ -114,8 +119,9 @@ export function Conversation({
             required
             placeholder="Answer, or add anything the agent should know…"
             disabled={pending}
-            className="min-h-0 flex-1 resize-none"
+            className="min-h-0 min-w-0 flex-1 resize-none wrap-break-word"
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 event.currentTarget.form?.requestSubmit();

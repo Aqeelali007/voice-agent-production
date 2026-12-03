@@ -16,10 +16,6 @@ export const BRANCHING = new Set<NodeType>([
   "condition",
   "decision_branch",
 ]);
-export const COLLECTS = new Set<NodeType>([
-  "customer_identification",
-  "information_collection",
-]);
 export const USES_TOOL = new Set<NodeType>(["tool_execution", "api_request"]);
 
 /** How each step type reads in the editor, in the brief's words. */
@@ -59,21 +55,6 @@ export function uniqueId(workflow: Workflow, base: string) {
   ]);
   if (!taken.has(base)) return base;
   for (let i = 2; ; i++) if (!taken.has(`${base}_${i}`)) return `${base}_${i}`;
-}
-
-export function addNode(
-  workflow: Workflow,
-  type: NodeType,
-  position: { x: number; y: number },
-) {
-  const id = uniqueId(workflow, type);
-  const node: WorkflowNode = {
-    id,
-    type,
-    name: NODE_TYPE_LABELS[type],
-    position,
-  };
-  return { workflow: { ...workflow, nodes: [...workflow.nodes, node] }, id };
 }
 
 /** Changes a step's fields; the id never changes, since connections point at it. */

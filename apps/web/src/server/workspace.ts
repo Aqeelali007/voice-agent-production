@@ -10,12 +10,12 @@ import {
   callAnalyses,
   callCommitments,
   calls,
+  creationSessions,
   documents,
   integrations,
   knowledgeFacts,
   organizations,
   recommendations,
-  scenarioRuns,
   workspaceSettings,
 } from "@/db/schema";
 import { audit } from "@/server/agents/agents";
@@ -100,8 +100,9 @@ export function purgeExpiredCalls(organizationId: string) {
 
 /**
  * Everything the workspace holds, ready to save as JSON: agents with their versions and builder conversations,
+ * members' progress making new agents (with the AI's response, their answers and prompt edit),
  * documents (their details; the files stay in storage), facts, integrations (never their secrets), calls with their analyses and follow-ups, recommendations,
- * scenario test runs, settings and the activity log. Recorded in that log. Undefined for other members.
+ * settings and the activity log. Recorded in that log. Undefined for other members.
  */
 export async function exportWorkspace(scope: OrgScope) {
   if (!canManage(scope)) return undefined;
@@ -117,6 +118,7 @@ export async function exportWorkspace(scope: OrgScope) {
       agents: await tx.select().from(agents),
       agentVersions: await tx.select().from(agentVersions),
       builderConversations: await tx.select().from(builderSessions),
+      creationSessions: await tx.select().from(creationSessions),
       documents: await tx.select().from(documents),
       knowledgeFacts: await tx.select().from(knowledgeFacts),
       integrations: await tx.select().from(integrations), // their secrets live in integration_credentials
@@ -124,7 +126,6 @@ export async function exportWorkspace(scope: OrgScope) {
       callAnalyses: await tx.select().from(callAnalyses),
       callCommitments: await tx.select().from(callCommitments),
       recommendations: await tx.select().from(recommendations),
-      scenarioRuns: await tx.select().from(scenarioRuns),
       activity: await tx.select().from(auditLogs),
     };
     await audit(

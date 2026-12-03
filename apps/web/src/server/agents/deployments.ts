@@ -2,7 +2,11 @@ import { eq } from "drizzle-orm";
 
 import { agents } from "@/db/schema";
 import { audit, getAgent, transition } from "@/server/agents/agents";
-import { deploymentProblem, live } from "@/server/agents/approval";
+import {
+  deploymentProblem,
+  live,
+  phoneAgentProblem,
+} from "@/server/agents/approval";
 import {
   type AgentStatus,
   blockedReason,
@@ -61,6 +65,8 @@ export async function activateAgent(
   scope: OrgScope,
   id: string,
 ): Promise<{ error?: string }> {
+  const phone = await phoneAgentProblem(scope, id);
+  if (phone) return { error: phone };
   const found = await current(scope, id);
   if (!found) return { error: "This agent doesn't exist." };
   const { agent, inUse } = found;
@@ -146,6 +152,8 @@ export async function deployVersion(
   id: string,
   versionId: string,
 ): Promise<{ error?: string }> {
+  const phone = await phoneAgentProblem(scope, id);
+  if (phone) return { error: phone };
   const found = await current(scope, id);
   if (!found) return { error: "This agent doesn't exist." };
   const { agent, inUse } = found;

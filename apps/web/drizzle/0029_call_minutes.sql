@@ -1,0 +1,2 @@
+ALTER TABLE "credit_entries" DROP CONSTRAINT "credit_entries_kind_known";--> statement-breakpoint
+ALTER TABLE "credit_entries" ADD CONSTRAINT "credit_entries_kind_known" CHECK ("credit_entries"."kind" in ('topup','number_purchase','number_renewal','refund','adjustment','call_minutes'));

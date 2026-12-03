@@ -339,3 +339,17 @@ All settings are per agent and saved into its draft. A change goes live only aft
 | Analytics and call quality | Analytics; each call's page | Use the filter row; click any chart part to see its calls. |
 
 Deploy order for any of these settings: runtime first, then dashboard (section 1).
+
+## Telephony (Vobiz)
+
+Built after this report's features, in three stages (tasks/todo.md 9.3), and tested only with a simulated Vobiz.
+
+- **What it does:** each workspace connects its own Vobiz account (Settings > Phone line; token encrypted) and
+  numbers; an agent answers on one number; it can also place calls ("Call a number" on the agent's Answer calls tab:
+  owners and admins, consent required, 20 an hour per person). Calls stream to the voice runtime and run the same flow
+  as a browser call. A transfer dials the agent's hand-off number and reports "answered" only when Vobiz says the
+  person answered; a failed transfer brings the caller back to the agent, which says so and offers the fallback.
+- **Setup:** `PUBLIC_BASE_URL` and `RUNTIME_PUBLIC_URL` in `.env`; migrations 0020/0021; once, as the superuser,
+  `infra/postgres/route-phone-number.sql` (command in the README); deploy the runtime before the dashboard.
+- **Not verified against real Vobiz:** callback signatures and query strings on these URLs, what a transfer does to
+  the stream, the Dial callbacks' fields, the reconnect after a failed transfer, audio and latency. See todo 9.3.

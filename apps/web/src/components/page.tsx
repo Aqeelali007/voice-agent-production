@@ -18,15 +18,12 @@ export function PageHeader({
   return (
     <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-5 md:px-6 md:pt-6">
       {Icon && (
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-card shadow-xs">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-gradient text-highlight-foreground shadow-elevated">
           <Icon className="size-4" aria-hidden />
         </span>
       )}
       <div className="min-w-0 flex-1">
-        <h1
-          title={title}
-          className="truncate text-lg leading-snug font-semibold"
-        >
+        <h1 title={title} className="truncate text-2xl">
           {title}
         </h1>
         {description && (

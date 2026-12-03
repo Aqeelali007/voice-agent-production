@@ -12,7 +12,10 @@ vi.mock("next/navigation", () => ({
 
 /** A promise React reads without suspending, as if it had already streamed in. */
 function streamed(data: ShellData | null) {
-  return Object.assign(Promise.resolve(data), { status: "fulfilled", value: data });
+  return Object.assign(Promise.resolve(data), {
+    status: "fulfilled",
+    value: data,
+  });
 }
 
 const data: ShellData = {
@@ -24,6 +27,7 @@ const data: ShellData = {
     { id: "a2", name: "Reminders" },
   ],
   onCalls: 3,
+  creditPaise: 123_400,
 };
 
 describe("app shell", () => {
@@ -55,7 +59,7 @@ describe("app shell", () => {
     expect(link("/calls")).not.toContain(`data-active=""`);
   });
 
-  test("labels its icon-only controls and marks sample figures", () => {
+  test("labels its icon-only controls and shows the real credit balance", () => {
     for (const label of [
       "Dark mode",
       "Notifications",
@@ -64,7 +68,7 @@ describe("app shell", () => {
       "Open assistant",
     ])
       expect(html).toContain(`aria-label="${label}"`);
-    expect(html).toContain("Sample data"); // the credits card and setup steps
+    expect(html).toContain("1,234</span>"); // the real credit balance, from the shell data
   });
 
   test("still renders, with less, when the shell data failed to load", () => {

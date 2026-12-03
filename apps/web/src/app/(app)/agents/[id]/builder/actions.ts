@@ -22,6 +22,10 @@ import { requireOrg } from "@/server/tenancy";
 
 export type BuilderState = { error?: string };
 
+// The AI builder page is turned off; actions are still reachable by POST, so they refuse here.
+const BUILDER_ENABLED = false as boolean;
+const BUILDER_OFF = "The AI builder is turned off.";
+
 const AgentId = z.uuid();
 const Message = z
   .string()
@@ -34,6 +38,7 @@ export async function sendMessageAction(
   _: BuilderState,
   form: FormData,
 ): Promise<BuilderState> {
+  if (!BUILDER_ENABLED) return { error: BUILDER_OFF };
   const scope = await requireOrg();
   const id = AgentId.safeParse(agentId);
   const text = Message.safeParse(form.get("message") ?? "");
@@ -48,6 +53,7 @@ export async function sendMessageAction(
 
 /** Answers the last message again after a failed turn. */
 export async function retryAction(agentId: string): Promise<BuilderState> {
+  if (!BUILDER_ENABLED) return { error: BUILDER_OFF };
   const scope = await requireOrg();
   const id = AgentId.safeParse(agentId);
   if (!id.success) return { error: "This agent doesn't exist." };
@@ -63,6 +69,7 @@ export async function saveRequirementsAction(
   agentId: string,
   form: FormData,
 ): Promise<BuilderState & { saved?: boolean }> {
+  if (!BUILDER_ENABLED) return { error: BUILDER_OFF };
   const scope = await requireOrg();
   const id = AgentId.safeParse(agentId);
   if (!id.success) return { error: "This agent doesn't exist." };
@@ -109,6 +116,7 @@ export async function saveRequirementsAction(
 }
 
 export async function generateAction(agentId: string): Promise<BuilderState> {
+  if (!BUILDER_ENABLED) return { error: BUILDER_OFF };
   const scope = await requireOrg();
   const id = AgentId.safeParse(agentId);
   if (!id.success) return { error: "This agent doesn't exist." };

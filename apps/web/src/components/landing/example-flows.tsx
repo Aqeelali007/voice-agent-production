@@ -202,7 +202,7 @@ export function ExampleFlows() {
                 document.getElementById(`${id}-tab-${next}`)?.focus();
               }}
               className={cn(
-                "rounded-md border px-3 py-1.5 transition-colors",
+                "rounded-md border px-3 py-1.5 transition-colors focus-visible:ring-3 focus-visible:ring-ring/40 focus-visible:outline-none",
                 i === active
                   ? "border-primary bg-primary text-primary-foreground"
                   : "bg-card hover:bg-muted",
@@ -212,7 +212,7 @@ export function ExampleFlows() {
             </button>
           ))}
         </div>
-        <blockquote className="rounded-xl border bg-card p-4">
+        <blockquote className="rounded-xl border-gradient p-5 shadow-elevated">
           <p className="mb-2 text-xs font-medium text-muted-foreground">
             What the owner typed · agent speaks {example.language}
           </p>
@@ -224,7 +224,7 @@ export function ExampleFlows() {
         id={`${id}-panel`}
         role="tabpanel"
         aria-labelledby={`${id}-tab-${active}`}
-        className="rounded-xl border bg-card p-4"
+        className="rounded-xl border bg-card p-5 shadow-elevated"
       >
         <p className="mb-3 text-xs font-medium text-muted-foreground">
           The call flow it designs
@@ -246,7 +246,7 @@ export function ExampleFlows() {
                   aria-pressed={i === branch}
                   onClick={() => setBranch(i)}
                   className={cn(
-                    "rounded-md border px-2 py-0.5 text-xs transition-colors",
+                    "rounded-md border px-2 py-1 text-xs transition-colors focus-visible:ring-3 focus-visible:ring-ring/40 focus-visible:outline-none",
                     i === branch
                       ? "border-primary text-primary"
                       : "text-muted-foreground hover:bg-muted",
@@ -279,7 +279,7 @@ function FlowStep({
   const { icon: Icon, label } = KINDS[kind];
   return (
     <li className={cn("flex items-start gap-3", indent && "pl-6")}>
-      <span className="grid size-6 shrink-0 place-items-center rounded-md bg-muted text-primary">
+      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-highlight-soft text-highlight-foreground">
         <Icon className="size-3.5" aria-hidden />
       </span>
       <span className="flex flex-col">

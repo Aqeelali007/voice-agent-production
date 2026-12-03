@@ -14,3 +14,6 @@ and run it. Spec: [SPEC-platform.md](SPEC-platform.md). Plan and tasks: [tasks/p
 | [`infra/`](infra) | Local Postgres setup used by `docker-compose.yml` | |
 
 Keys and settings live in one `.env` at the repo root (copy [`.env.example`](.env.example)); both apps read it.
+
+Phone calls (Vobiz): once per database, as the superuser, let incoming calls be routed (see SPEC-platform.md,
+"Deploying the phone line"): `docker compose exec -T db psql -U postgres -d voice_agents -f - < infra/postgres/route-phone-number.sql`

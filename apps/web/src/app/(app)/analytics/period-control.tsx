@@ -26,7 +26,9 @@ export function PeriodControl({ days }: { days: number }) {
       onValueChange={(value) => {
         const next = new URLSearchParams(searchParams);
         next.set("days", value);
-        startTransition(() => router.push(`${pathname}?${next}`, { scroll: false }));
+        startTransition(() =>
+          router.push(`${pathname}?${next}`, { scroll: false }),
+        );
       }}
     />
   );

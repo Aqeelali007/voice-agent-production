@@ -1,7 +1,8 @@
 ---
 name: opus-debugger
 description: Proactively investigate runtime errors, failed tests, API failures, unexpected behavior, performance bottlenecks and integration problems.
-model: claude-opus-5-5
+model: claude-sonnet-5-5
+effort: medium
 ---
 
 # OPUS DEBUGGING ENGINEER

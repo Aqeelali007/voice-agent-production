@@ -53,31 +53,63 @@ const textChanges = (label: string, before: string[], after: string[]) => [
     .map((t) => `${label} removed: “${t}”`),
 ];
 
+/** A prompt's lines without blank ones or indents, each with the section it's in. */
+function promptLines(prompt: string) {
+  let section = "";
+  return prompt.split("\n").flatMap((raw) => {
+    const text = raw.trim();
+    const heading = /^#+\s+(.+)/.exec(text)?.[1];
+    if (heading) section = "";
+    const line = { text, in: section };
+    if (heading) section = ` (${heading})`;
+    return text ? [line] : [];
+  });
+}
+
+/** Each line of the prompt removed or added, in order. A changed line is both, and so is a moved one. */
+// shortcut: compares every line with every other, fine up to the prompt's 12,000 characters; use a faster
+// diff if that limit grows.
+function promptChanges(before = "", after = "") {
+  if (before === after) return [];
+  const a = promptLines(before);
+  const b = promptLines(after);
+  // common[i][j]: how many lines a from i on and b from j on can share, in order.
+  const common = Array.from(
+    { length: a.length + 1 },
+    () => new Uint16Array(b.length + 1),
+  );
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      common[i]![j] =
+        a[i]!.text === b[j]!.text
+          ? common[i + 1]![j + 1]! + 1
+          : Math.max(common[i + 1]![j]!, common[i]![j + 1]!);
+
+  const changes: string[] = [];
+  for (let i = 0, j = 0; i < a.length || j < b.length;) {
+    const [was, is] = [a[i], b[j]];
+    if (was && is && was.text === is.text) {
+      i++;
+      j++;
+    } else if (was && (!is || common[i + 1]![j]! >= common[i]![j + 1]!)) {
+      changes.push(`Prompt${was.in} removed: “${was.text}”`);
+      i++;
+    } else {
+      changes.push(`Prompt${is!.in} added: “${is!.text}”`);
+      j++;
+    }
+  }
+  return changes.length > 0 ? changes : ["Prompt: only its spacing changed"];
+}
+
 /** Speech delivery changes; a spec without `speech` has the defaults. */
 function speechChanges(before: AgentSpec, after: AgentSpec) {
   const was = before.speech ?? DEFAULT_SPEECH;
   const is = after.speech ?? DEFAULT_SPEECH;
-  const toggled = (label: string, on: boolean, now: boolean) =>
-    on === now
-      ? []
-      : [`Speech delivery: ${label} turned ${now ? "on" : "off"}`];
   const words = (s: typeof was) =>
     s.pronunciations.map((p) => ({ id: p.word, ...p }));
+  // Listening sounds and matching the caller's pace aren't named: calls no longer use them.
   return [
-    ...toggled(
-      "listening sounds",
-      was.backchannel.enabled,
-      is.backchannel.enabled,
-    ),
-    ...(was.backchannel.min_speech_secs === is.backchannel.min_speech_secs &&
-    was.backchannel.cooldown_secs === is.backchannel.cooldown_secs
-      ? []
-      : ["Speech delivery: when listening sounds play changed"]),
-    ...toggled(
-      "matching the caller's pace",
-      was.match_caller_pace,
-      is.match_caller_pace,
-    ),
     ...(was.honorific === is.honorific
       ? []
       : ["Speech delivery: how to address callers changed"]),
@@ -104,20 +136,30 @@ export function changesBetween(before: AgentSpec, after: AgentSpec): string[] {
     const now = after.workflow.nodes.find((a) => a.id === n.id);
     return now && !same(n.position, now.position);
   });
+  // With a prompt, calls don't follow the parts that only describe the agent.
+  const summary = after.prompt
+    ? " (only a summary: calls follow the prompt)"
+    : "";
   return [
     ...(before.agent.name === after.agent.name
       ? []
       : [`Name: “${before.agent.name}” → “${after.agent.name}”`]),
     ...(["type", "description", "purpose"] as const)
       .filter((field) => before.agent[field] !== after.agent[field])
-      .map((field) => `${field[0]!.toUpperCase()}${field.slice(1)} changed`),
-    ...section("personality", "Personality"),
+      .map(
+        (field) =>
+          `${field[0]!.toUpperCase()}${field.slice(1)} changed${field === "type" ? "" : summary}`,
+      ),
+    ...section("personality", "Personality").map((c) => c + summary),
+    ...promptChanges(before.prompt, after.prompt),
     ...section("languages", "Languages"),
     ...section("voice", "Voice"),
     ...speechChanges(before, after),
     ...section("call_limit", "Call time limit"),
     ...section("handoff", "Human handoff"),
-    ...textChanges("Objective", before.objectives, after.objectives),
+    ...textChanges("Objective", before.objectives, after.objectives).map(
+      (c) => c + summary,
+    ),
     ...itemChanges(
       "Step",
       before.workflow.nodes,
@@ -138,6 +180,5 @@ export function changesBetween(before: AgentSpec, after: AgentSpec): string[] {
     ...section("escalation_rules", "Escalation rules"),
     ...section("post_call_actions", "After the call"),
     ...section("outcome_schema", "Outcome recorded"),
-    ...section("test_scenarios", "Test scenarios"),
   ];
 }

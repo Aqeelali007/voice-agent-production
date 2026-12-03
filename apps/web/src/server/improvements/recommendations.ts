@@ -329,8 +329,8 @@ const EditedText = z
 
 /**
  * Approves a recommendation: its change (with `edited` as the new text, if given) goes into the agent's draft
- * through writeDraft, so an approved version is never touched; the draft then goes through the usual scenario
- * tests and approval, which a person runs. Refused if the pattern is now under MIN_CALLS or the change no longer
+ * through writeDraft, so an approved version is never touched; the draft then goes through the usual
+ * approval, which a person runs. Refused if the pattern is now under MIN_CALLS or the change no longer
  * fits the draft.
  */
 export function approveRecommendation(

@@ -1,7 +1,8 @@
 ---
 name: opus-implementer
 description: Proactively use for all feature development, frontend and backend implementation, API development, integrations, refactoring and code modifications.
-model: claude-opus-5-5
+model: claude-sonnet-5-5
+effort: medium
 ---
 
 # OPUS IMPLEMENTER

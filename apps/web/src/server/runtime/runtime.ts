@@ -1,7 +1,17 @@
 import { and, cosineDistance, eq, inArray } from "drizzle-orm";
 
-import { agentVersions, documents, knowledgeChunks } from "@/db/schema";
+import {
+  agentVersions,
+  documents,
+  integrationExecutions,
+  knowledgeChunks,
+} from "@/db/schema";
 import { env } from "@/env";
+import {
+  confirmed,
+  type Confirmation,
+  propose,
+} from "@/server/integrations/confirmation";
 import { executeTool } from "@/server/integrations/integrations";
 import { usableFacts } from "@/server/knowledge/facts";
 import { type Session, scopeOf } from "@/server/runtime/session";
@@ -94,19 +104,56 @@ async function embedQuery(query: string) {
   return vector?.length === EMBEDDING_DIMENSIONS ? vector : undefined;
 }
 
+/**
+ * A short, safe reason for a failed run (`slot_unavailable`), read from the execution record the executor
+ * wrote: only a Google Calendar code, lowercase words and underscores, never the provider's message.
+ */
+async function failureCode(session: Session, executionId?: string) {
+  if (!executionId) return undefined;
+  const [row] = await withOrg(session.org, (tx) =>
+    tx
+      .select({ code: integrationExecutions.diagnosticCode })
+      .from(integrationExecutions)
+      .where(eq(integrationExecutions.id, executionId))
+      .limit(1),
+  );
+  const match = /^google_calendar_([a-z_]{1,60})$/.exec(row?.code ?? "");
+  return match?.[1];
+}
+
 /** Runs one of the spec's tools through its integration; the credentials stay here. */
 export async function runTool(
   session: Session,
   toolId: string,
   input: Record<string, unknown>,
+  attemptKey: string,
+  proposalId?: string, // given only with the voice runtime's caller_confirmed flag
 ) {
   const tool = (await versionSpec(session))?.tools.find((t) => t.id === toolId);
   if (!tool) return { ok: false, error: "The agent has no such tool." };
-  const result = await executeTool(scopeOf(session), tool, input);
+  let confirmation: Confirmation | undefined;
+  if (tool.confirmation_mode === "caller_confirmation") {
+    confirmation = confirmed(session, tool, input, proposalId);
+    if (!confirmation) return propose(session, tool, input);
+  }
+  const result = await executeTool(
+    scopeOf(session),
+    tool,
+    input,
+    session,
+    attemptKey,
+    confirmation,
+  );
   const text =
     typeof result.body === "string" ? result.body : JSON.stringify(result.body);
+  const code = result.ok
+    ? undefined
+    : await failureCode(session, result.executionId);
   return {
     ok: result.ok,
+    execution_id: result.executionId,
+    code, // undefined (left out of the JSON) unless a Calendar failure has one
+    retryable: result.retryable,
     status: result.status,
     error: result.error,
     result:

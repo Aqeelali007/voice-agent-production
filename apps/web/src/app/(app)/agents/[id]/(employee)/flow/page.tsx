@@ -4,9 +4,8 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
 
-import { FlowEditor } from "@/app/(app)/agents/[id]/flow/flow-editor";
-import { FlowViewSwitch } from "@/app/(app)/agents/[id]/flow/view-switch";
-import { AgentSetupProgress } from "@/app/(app)/agents/[id]/setup-progress";
+import { CallFlow } from "@/app/(app)/agents/[id]/flow/call-flow";
+import type { NextStep } from "@/app/(app)/agents/[id]/flow/script-guide";
 import { ButtonLink } from "@/components/button-link";
 import { PageBody } from "@/components/page";
 import {
@@ -19,10 +18,10 @@ import {
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getAgent } from "@/server/agents/agents";
-import { getBuilder } from "@/server/builder/builder";
+import { reviewDraft } from "@/server/agents/approval";
 import { requireOrg } from "@/server/tenancy";
 
-export const metadata: Metadata = { title: "Call flow" };
+export const metadata: Metadata = { title: "Call script" };
 
 export default function FlowPage({ params }: PageProps<"/agents/[id]/flow">) {
   return (
@@ -31,7 +30,7 @@ export default function FlowPage({ params }: PageProps<"/agents/[id]/flow">) {
         <Skeleton
           role="status"
           aria-label="Loading call flow"
-          className="m-4 h-[70svh] rounded-xl md:m-6"
+          className="m-4 h-96 max-w-3xl rounded-xl md:m-6"
         />
       }
     >
@@ -40,63 +39,63 @@ export default function FlowPage({ params }: PageProps<"/agents/[id]/flow">) {
   );
 }
 
-async function Flow({
+export async function Flow({
   params,
 }: Pick<PageProps<"/agents/[id]/flow">, "params">) {
   const { id } = await params;
   const parsed = z.uuid().safeParse(id);
   if (!parsed.success) notFound();
   const scope = await requireOrg();
-  const [found, builder] = await Promise.all([
-    getAgent(scope, parsed.data),
-    getBuilder(scope, parsed.data),
-  ]);
+  const found = await getAgent(scope, parsed.data);
   if (!found) notFound();
   const { spec } = found;
+  const base = `/agents/${id}`;
+  // The step after the script, from the draft's other approval problems (the editor checks the script live).
+  const others =
+    (spec && (await reviewDraft(scope, found)))?.problems.filter(
+      (p) => p.part !== "flow",
+    ) ?? [];
+  const voice = others.find((p) => p.part === "voice");
+  const next: NextStep = voice
+    ? {
+        href: `${base}/voice`,
+        label: "Next: choose the voice",
+        why: `The voice still needs attention: ${voice.text}`,
+      }
+    : others.length
+      ? {
+          href: `${base}/test`,
+          label: "Next: rehearse in the test console",
+          why: "Try a call against the draft. A few other parts still need work before it can be approved; the Review page lists them.",
+        }
+      : {
+          href: `${base}/review`,
+          label: "Next: review and approve",
+          why: "Every part of the draft checks out. Rehearse it if you haven't, then approve it on the Review page so callers get it.",
+        };
 
   return (
-    <div className="flex flex-col lg:min-h-[36rem] lg:flex-1">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-4 md:px-6">
-        <p className="mr-auto text-muted-foreground">
-          Every step of the call, as a map you can rearrange.
-        </p>
-        {spec && <FlowViewSwitch agentId={id} current="detailed" />}
-        {builder && (
-          <ButtonLink
-            href={`/agents/${id}/builder`}
-            variant="outline"
-            size="sm"
-          >
-            Ask the AI builder
-          </ButtonLink>
-        )}
-      </div>
-      <AgentSetupProgress agentId={id} current="flow" />
-      {spec ? (
-        <FlowEditor agentId={id} spec={spec} />
-      ) : (
-        <PageBody>
+    <>
+      <PageBody>
+        {spec ? (
+          <CallFlow agentId={id} spec={spec} next={next} />
+        ) : (
           <Empty className="border">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <PencilRulerIcon />
               </EmptyMedia>
-              <EmptyTitle>No call flow yet</EmptyTitle>
+              <EmptyTitle>No call script yet</EmptyTitle>
               <EmptyDescription>
-                Describe the agent to the builder and generate it; its call flow
-                appears here.
+                The script is generated when the agent is created.
               </EmptyDescription>
             </EmptyHeader>
-            {builder && (
-              <EmptyContent>
-                <ButtonLink href={`/agents/${id}/builder`}>
-                  Open the builder
-                </ButtonLink>
-              </EmptyContent>
-            )}
+            <EmptyContent>
+              <ButtonLink href="/agents/new">Create an agent</ButtonLink>
+            </EmptyContent>
           </Empty>
-        </PageBody>
-      )}
-    </div>
+        )}
+      </PageBody>
+    </>
   );
 }

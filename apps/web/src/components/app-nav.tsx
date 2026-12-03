@@ -32,10 +32,16 @@ import { cn } from "@/lib/utils";
 
 type Shell = Promise<ShellData | null>;
 
-// The active page is a white pill with a hairline border; other icons are gray.
+// 36px rows at 13px with 1.75-stroke icons. The active item gets a tinted fill and a short champagne bar on its leading edge.
 const ITEM =
-  "border border-transparent [&>svg]:text-muted-foreground data-active:border-border data-active:bg-card data-active:shadow-xs data-active:hover:bg-card data-active:[&>svg]:text-foreground";
-const LABEL = "text-[0.6875rem] font-medium tracking-wide uppercase";
+  "relative h-9 border border-transparent text-[0.8125rem] before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full [&>svg]:stroke-[1.75] [&>svg]:text-muted-foreground data-active:border-primary/15 data-active:bg-primary/8 data-active:font-medium data-active:text-foreground data-active:before:bg-highlight data-active:hover:bg-primary/10 data-active:[&>svg]:text-highlight-foreground";
+const LABEL =
+  "text-[0.6875rem] font-medium tracking-[0.08em] text-muted-foreground/80 uppercase";
+// More room above each labelled group, except when collapsed to icons.
+const GROUP = "pt-3 group-data-[collapsible=icon]:pt-2";
+// The one call to action: the solid ink fill, with no hover tint over it.
+const CTA =
+  "h-9 justify-start bg-primary text-[0.8125rem] font-medium text-primary-foreground shadow-xs hover:bg-primary/90 hover:text-primary-foreground active:text-primary-foreground data-active:text-primary-foreground data-active:ring-2 data-active:ring-primary/30 [&>svg]:stroke-[2.25]";
 
 /** The sidebar's sections, with the current one highlighted. */
 export function AppNav({ shell }: { shell: Shell }) {
@@ -86,10 +92,29 @@ export function NavLinks({
   return (
     <>
       <SidebarGroup>
-        <SidebarMenu>{item(HOME)}</SidebarMenu>
+        <SidebarMenu>
+          {item(HOME)}
+          <SidebarMenuItem className="mt-1">
+            <SidebarMenuButton
+              isActive={current === HIRE.href}
+              tooltip={HIRE.label}
+              className={CTA}
+              render={
+                <Link
+                  href={HIRE.href}
+                  aria-current={current === HIRE.href ? "page" : undefined}
+                  onClick={close}
+                />
+              }
+            >
+              <HIRE.icon aria-hidden />
+              <span>{HIRE.label}</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
       </SidebarGroup>
-      <SidebarGroup>
-        <SidebarGroupLabel className={LABEL}>AI employees</SidebarGroupLabel>
+      <SidebarGroup className={GROUP}>
+        <SidebarGroupLabel className={LABEL}>Agents</SidebarGroupLabel>
         <SidebarMenu>
           <Employees
             shell={shell}
@@ -97,11 +122,10 @@ export function NavLinks({
             active={current === EMPLOYEES.href}
             onNavigate={close}
           />
-          {item(HIRE)}
         </SidebarMenu>
       </SidebarGroup>
       {NAV_GROUPS.map((group) => (
-        <SidebarGroup key={group.label}>
+        <SidebarGroup key={group.label} className={GROUP}>
           <SidebarGroupLabel className={LABEL}>{group.label}</SidebarGroupLabel>
           <SidebarMenu>{group.items.map(item)}</SidebarMenu>
         </SidebarGroup>
@@ -110,7 +134,7 @@ export function NavLinks({
   );
 }
 
-/** "All employees" with the count and a collapsible list of the workspace's agents. */
+/** "All agents" with the count and a collapsible list of the workspace's agents. */
 function Employees({
   shell,
   pathname,
@@ -146,14 +170,18 @@ function Employees({
         <EmployeeCount shell={shell} />
       </Suspense>
       <SidebarMenuAction
-        aria-label={open ? "Hide employees" : "Show employees"}
+        aria-label={open ? "Hide agents" : "Show agents"}
         aria-expanded={open}
         aria-controls={listId}
         onClick={() => setOpen(!open)}
+        className="peer-data-[size=default]/menu-button:top-2"
       >
         <ChevronRightIcon
           aria-hidden
-          className={cn("transition-transform", open && "rotate-90")}
+          className={cn(
+            "transition-transform motion-reduce:transition-none",
+            open && "rotate-90",
+          )}
         />
       </SidebarMenuAction>
       <Suspense>
@@ -173,7 +201,9 @@ function EmployeeCount({ shell }: { shell: Shell }) {
   const data = use(shell);
   if (!data) return null;
   return (
-    <SidebarMenuBadge className="right-7">{data.agents.length}</SidebarMenuBadge>
+    <SidebarMenuBadge className="right-7 peer-data-[size=default]/menu-button:top-2 text-muted-foreground">
+      {data.agents.length}
+    </SidebarMenuBadge>
   );
 }
 

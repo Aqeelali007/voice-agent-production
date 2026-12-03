@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
-import { fail, sessionOf, UNAUTHORIZED } from "@/server/runtime/http";
+import { fail, runtimeSession, UNAUTHORIZED } from "@/server/runtime/http";
 import { searchKnowledge } from "@/server/runtime/runtime";
 
 const SearchRequest = z.strictObject({
@@ -11,7 +11,7 @@ const SearchRequest = z.strictObject({
 
 /** Passages from the agent's documents for the call's question. */
 export async function POST(request: NextRequest) {
-  const session = sessionOf(request);
+  const session = await runtimeSession(request);
   if (!session) return UNAUTHORIZED();
   const parsed = SearchRequest.safeParse(
     await request.json().catch(() => null),

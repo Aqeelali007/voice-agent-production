@@ -4,7 +4,14 @@ import { alias } from "drizzle-orm/pg-core";
 import { cache } from "react";
 
 import { listProblems } from "@/lib/flow/problems";
-import { agents, agentVersions, auditLogs, calls, users } from "@/db/schema";
+import {
+  agents,
+  agentVersions,
+  auditLogs,
+  calls,
+  phoneNumbers,
+  users,
+} from "@/db/schema";
 import {
   type AgentEvent,
   type AgentStatus,
@@ -163,6 +170,10 @@ export function archiveAgent(scope: OrgScope, id: string) {
     const reason = blockedReason(agent.status, "archive");
     if (reason) return { ok: false as const, reason };
     await transition(tx, agent.id, agent.status, "archive");
+    await tx
+      .update(phoneNumbers)
+      .set({ agentId: null })
+      .where(eq(phoneNumbers.agentId, agent.id)); // its number is free for another agent
     await audit(tx, scope, "agent.archived", agent.id, { name: agent.name });
     return { ok: true as const };
   });
@@ -216,12 +227,12 @@ type SpecChanges = { [part in keyof AgentSpec]?: unknown };
 /**
  * Replaces parts of the draft spec (the flow, the voice and languages, the tools), validates the whole
  * spec again, settles the status and audits the change as `action`. `changes` can be worked out from the
- * draft as it is inside the transaction.
+ * draft as it is inside the transaction, be why the change is refused, or be null if it's already there.
  */
 export function saveDraft(
   scope: OrgScope,
   id: string,
-  changes: SpecChanges | ((draft: AgentSpec) => SpecChanges),
+  changes: SpecChanges | ((draft: AgentSpec) => SpecChanges | string | null),
   action: string,
 ) {
   return withOrg(scope.organizationId, async (tx) => {
@@ -231,10 +242,10 @@ export function saveDraft(
       return { error: "Generate the agent with the builder first." };
 
     const draft = row.version.spec;
-    const candidate = {
-      ...draft,
-      ...(typeof changes === "function" ? changes(draft) : changes),
-    };
+    const changed = typeof changes === "function" ? changes(draft) : changes;
+    if (typeof changed === "string") return { error: changed };
+    if (changed === null) return { problems: validateWorkflow(draft).length };
+    const candidate = { ...draft, ...changed };
     const parsed = AgentSpec.safeParse(candidate);
     if (!parsed.success) {
       // The same words the editor shows next to the step.
@@ -253,14 +264,23 @@ export function saveDraft(
 
 type Draft = NonNullable<Awaited<ReturnType<typeof lockDraft>>>;
 
-/** The agent and its draft version, locked for the transaction; undefined if it's not here or deleted. */
+/**
+ * The agent and its draft version, locked for the transaction; undefined if it's not here or deleted. They're
+ * read after the lock, in a second statement: one that waits for a lock still joins the draft as it was before
+ * the wait. This needs Postgres's usual READ COMMITTED, where each statement sees what's committed by then.
+ */
 export async function lockDraft(tx: Tx, id: string) {
+  const [locked] = await tx
+    .select({ id: agents.id })
+    .from(agents)
+    .where(and(eq(agents.id, id), ne(agents.status, "ARCHIVED")))
+    .for("update");
+  if (!locked) return undefined;
   const [row] = await tx
     .select({ agent: agents, version: agentVersions })
     .from(agents)
     .innerJoin(agentVersions, eq(agentVersions.id, agents.draftVersionId))
-    .where(and(eq(agents.id, id), ne(agents.status, "ARCHIVED")))
-    .for("update", { of: agents });
+    .where(eq(agents.id, id));
   return row;
 }
 
@@ -341,7 +361,8 @@ export async function settleDesignStatus(
     await transition(tx, id, status, "edit");
 }
 
-async function insertAgent(
+/** A new agent with the spec as its version 1, in the caller's transaction. Never approved or online. */
+export async function insertAgent(
   tx: Tx,
   scope: OrgScope,
   fields: { name: string; type?: string | null; description?: string | null },

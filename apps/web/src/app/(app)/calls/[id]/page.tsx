@@ -16,12 +16,15 @@ import { PageBody, PageHeader } from "@/components/page";
 import { Section } from "@/components/section";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import type { TurnLatency } from "@/db/schema";
 import type { CallEvent } from "@/lib/call-events";
 import { formatDateTime, formatDuration, languageName } from "@/lib/format";
 import { ISSUE_KINDS, NOTHING_AUTOMATIC } from "@/lib/improvements";
 import { followUpCheck, measuredChecks } from "@/lib/quality";
 import { callKind, callResult, getCall } from "@/server/calls/calls";
 import { outcomeOf } from "@/server/calls/filters";
+import { ExecutionHistory } from "@/app/(app)/integrations/[id]/execution-history";
+import { listExecutions } from "@/server/integrations/history";
 import { analysing, getAnalysis } from "@/server/improvements/analysis";
 import {
   listCommitments,
@@ -37,15 +40,66 @@ import { CallQuality } from "./call-quality";
 
 export const metadata: Metadata = { title: "Call" };
 
+function latencySummary(turn: TurnLatency) {
+  return [
+    `transcript ${turn.stt_final}`,
+    turn.llm_first_token !== null && `reply begins ${turn.llm_first_token}`,
+    turn.tts_first_byte !== null && `voice begins ${turn.tts_first_byte}`,
+    turn.audio_out !== null && `caller hears it ${turn.audio_out}`,
+  ]
+    .filter((metric): metric is string => Boolean(metric))
+    .join(" · ");
+}
+
+function latencyTrace(turn: TurnLatency) {
+  if (!turn.trace) return [];
+  const trace: string[] = [];
+  if (turn.trace.vad_stop !== null)
+    trace.push(`VAD stop ${turn.trace.vad_stop}`);
+  if (turn.trace.stt_partial !== null)
+    trace.push(`STT partial ${turn.trace.stt_partial}`);
+  trace.push(`STT final ${turn.trace.stt_final}`);
+  if (turn.trace.turn_complete !== null)
+    trace.push(`turn complete ${turn.trace.turn_complete}`);
+  if (turn.trace.user_turn_end !== null)
+    trace.push(`turn released ${turn.trace.user_turn_end}`);
+  turn.trace.llm_requests.forEach((request, requestIndex) => {
+    const number = requestIndex + 1;
+    trace.push(`LLM ${number} start ${request.start}`);
+    if (request.first_output !== null && request.first_output !== undefined)
+      trace.push(`LLM ${number} first output ${request.first_output}`);
+    if (request.provider_ttft != null)
+      trace.push(`LLM ${number} provider TTFT ${request.provider_ttft}`);
+    if (request.first_token !== null)
+      trace.push(`LLM ${number} first token ${request.first_token}`);
+    if (request.ttft !== null) trace.push(`LLM ${number} TTFT ${request.ttft}`);
+  });
+  turn.trace.functions.forEach((fn) => {
+    trace.push(`${fn.name} start ${fn.start}`);
+    if (fn.end !== null) trace.push(`${fn.name} end ${fn.end}`);
+    if (fn.duration !== null) trace.push(`${fn.name} tool wait ${fn.duration}`);
+  });
+  if (turn.trace.tts_first_byte !== null)
+    trace.push(`trace voice begins ${turn.trace.tts_first_byte}`);
+  if (turn.trace.audio_out !== null)
+    trace.push(`trace caller hears it ${turn.trace.audio_out}`);
+  return trace;
+}
+
 export default function CallPage({ params }: PageProps<"/calls/[id]">) {
   return (
     <Suspense
       fallback={
-        <Skeleton
+        <div
           role="status"
+          aria-busy="true"
           aria-label="Loading the call"
-          className="m-4 h-96 max-w-3xl rounded-xl md:m-6"
-        />
+          className="mx-auto flex min-w-0 w-full max-w-5xl flex-col gap-5 p-4 md:p-6"
+        >
+          <Skeleton className="h-9 w-72 max-w-full" />
+          <Skeleton className="h-44 rounded-xl" />
+          <Skeleton className="h-64 rounded-xl" />
+        </div>
       }
     >
       <Call params={params} />
@@ -53,17 +107,20 @@ export default function CallPage({ params }: PageProps<"/calls/[id]">) {
   );
 }
 
-async function Call({ params }: Pick<PageProps<"/calls/[id]">, "params">) {
+export async function Call({
+  params,
+}: Pick<PageProps<"/calls/[id]">, "params">) {
   const { id } = await params;
   const parsed = z.uuid().safeParse(id);
   if (!parsed.success) notFound();
   const scope = await requireOrg();
   const call = await getCall(scope, parsed.data);
   if (!call) notFound();
-  const [analysis, promises, members] = await Promise.all([
+  const [analysis, promises, members, actions] = await Promise.all([
     getAnalysis(scope, call.id),
     listCommitments(scope, { callId: call.id }),
     workspaceMembers(scope),
+    listExecutions(scope, { callId: call.id }),
   ]);
   const analysable =
     call.status === "ended" &&
@@ -93,57 +150,94 @@ async function Call({ params }: Pick<PageProps<"/calls/[id]">, "params">) {
         </ButtonLink>
       </PageHeader>
       <PageBody>
-        <div className="flex max-w-3xl flex-col gap-6">
-          <Section title="Call" description={formatDateTime(call.startedAt)}>
-            <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2">
-              <dt className="text-muted-foreground">Agent</dt>
-              <dd className="min-w-0">
-                <Link
-                  href={`/agents/${call.agentId}`}
-                  className="underline underline-offset-4"
+        <div className="mx-auto flex min-w-0 w-full max-w-5xl flex-col gap-5 pb-16">
+          <Section
+            title="Call evidence"
+            description="The metadata reported for this call."
+          >
+            <dl className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2 md:grid-cols-2">
+              <div className="min-w-0">
+                <dt className="text-xs font-medium text-muted-foreground">
+                  Agent
+                </dt>
+                <dd className="mt-1 min-w-0 text-sm wrap-break-word">
+                  <Link
+                    href={`/agents/${call.agentId}`}
+                    className="font-medium text-primary underline underline-offset-4"
+                  >
+                    {call.agent}
+                  </Link>
+                  <span className="text-muted-foreground">
+                    , version {call.version}
+                  </span>
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium text-muted-foreground">
+                  Kind
+                </dt>
+                <dd className="mt-1 min-w-0 text-sm wrap-break-word">
+                  {callKind(call)}
+                  {call.user && (
+                    <span className="text-muted-foreground">
+                      {`, by ${call.user}`}
+                    </span>
+                  )}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium text-muted-foreground">
+                  Result
+                </dt>
+                <dd
+                  className={`mt-1 min-w-0 text-sm wrap-break-word ${
+                    call.status === "failed" ? "text-destructive" : ""
+                  }`}
                 >
-                  {call.agent}
-                </Link>
-                , version {call.version}
-              </dd>
-              <dt className="text-muted-foreground">Kind</dt>
-              <dd>
-                {callKind(call)}
-                {call.user && `, by ${call.user}`}
-              </dd>
-              <dt className="text-muted-foreground">Result</dt>
-              <dd
-                className={call.status === "failed" ? "text-destructive" : ""}
-              >
-                {callResult(call)}
-                {call.failureReason && `: ${call.failureReason}`}
-              </dd>
+                  {callResult(call)}
+                  {call.failureReason && `: ${call.failureReason}`}
+                </dd>
+              </div>
               {call.endedAt && (
-                <>
-                  <dt className="text-muted-foreground">Length</dt>
-                  <dd>{formatDuration(call.startedAt, call.endedAt)}</dd>
-                </>
+                <div className="min-w-0">
+                  <dt className="text-xs font-medium text-muted-foreground">
+                    Length
+                  </dt>
+                  <dd className="mt-1 min-w-0 text-sm tabular-nums">
+                    {formatDuration(call.startedAt, call.endedAt)}
+                  </dd>
+                </div>
               )}
               {call.language && (
-                <>
-                  <dt className="text-muted-foreground">Language</dt>
-                  <dd>{languageName(call.language)}</dd>
-                </>
+                <div className="min-w-0">
+                  <dt className="text-xs font-medium text-muted-foreground">
+                    Language
+                  </dt>
+                  <dd className="mt-1 min-w-0 text-sm">
+                    {languageName(call.language)}
+                  </dd>
+                </div>
               )}
-              <dt className="text-muted-foreground">Saved</dt>
-              <dd className="min-w-0 wrap-break-word">
-                {saved.length
-                  ? saved
-                      .map(([field, value]) => `${field}: ${String(value)}`)
-                      .join(" · ")
-                  : "Nothing"}
-              </dd>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium text-muted-foreground">
+                  Saved
+                </dt>
+                <dd className="mt-1 min-w-0 text-sm wrap-break-word">
+                  {saved.length
+                    ? saved
+                        .map(([field, value]) => `${field}: ${String(value)}`)
+                        .join(" · ")
+                    : "Nothing"}
+                </dd>
+              </div>
             </dl>
           </Section>
 
           {call.summary && (
             <Section title="Summary" description="Written after the call.">
-              <p>{call.summary}</p>
+              <p className="min-w-0 text-sm leading-6 wrap-break-word">
+                {call.summary}
+              </p>
             </Section>
           )}
 
@@ -152,18 +246,22 @@ async function Call({ params }: Pick<PageProps<"/calls/[id]">, "params">) {
               title="Handoff"
               description="The summary the person taking over was handed."
             >
-              <p
-                className={
-                  transfer === "handoff_failed" ? "text-destructive" : undefined
-                }
-              >
-                {transfer === "handoff_succeeded"
-                  ? "The call was transferred."
-                  : transfer === "handoff_failed"
-                    ? "The transfer didn't go through; the caller was offered the fallback."
-                    : "No result was recorded for the transfer."}
-              </p>
-              <HandoffDetails summary={handoff.summary} />
+              <div className="grid min-w-0 gap-3 rounded-lg border bg-muted/20 p-3">
+                <p
+                  className={
+                    transfer === "handoff_failed"
+                      ? "text-sm text-destructive"
+                      : "text-sm"
+                  }
+                >
+                  {transfer === "handoff_succeeded"
+                    ? "The call was transferred."
+                    : transfer === "handoff_failed"
+                      ? "The transfer didn't go through; the caller was offered the fallback."
+                      : "No result was recorded for the transfer."}
+                </p>
+                <HandoffDetails summary={handoff.summary} />
+              </div>
             </Section>
           )}
 
@@ -173,12 +271,17 @@ async function Call({ params }: Pick<PageProps<"/calls/[id]">, "params">) {
               description="What the AI found the agent could do better on this call. Patterns across calls become recommendations on the Improvements page."
             >
               {analysis?.status === "done" && analysis.result ? (
-                <div className="flex flex-col gap-3">
-                  <p>{analysis.result.outcome_note}</p>
+                <div className="grid min-w-0 gap-3">
+                  <p className="min-w-0 text-sm leading-6 wrap-break-word">
+                    {analysis.result.outcome_note}
+                  </p>
                   {analysis.result.issues.length ? (
-                    <ul className="flex flex-col gap-2">
+                    <ul className="grid min-w-0 gap-2">
                       {analysis.result.issues.map((issue, i) => (
-                        <li key={i} className="wrap-break-word">
+                        <li
+                          key={i}
+                          className="min-w-0 rounded-lg border bg-muted/10 px-3 py-2.5 text-sm leading-5 wrap-break-word"
+                        >
                           <span className="font-medium">
                             {ISSUE_KINDS[issue.kind]}
                             {issue.step_id && ` (step ${issue.step_id})`}:
@@ -194,15 +297,25 @@ async function Call({ params }: Pick<PageProps<"/calls/[id]">, "params">) {
                       ))}
                     </ul>
                   ) : (
-                    <p className="text-muted-foreground">No problems found.</p>
+                    <p className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
+                      No problems found.
+                    </p>
                   )}
                 </div>
               ) : analysis && analysing(analysis) ? (
-                <p className="text-muted-foreground">Being analysed…</p>
+                <p
+                  role="status"
+                  className="rounded-lg border bg-muted/20 px-3 py-2 text-sm text-muted-foreground"
+                >
+                  Being analysed…
+                </p>
               ) : (
-                <div className="flex flex-col gap-3">
+                <div className="flex min-w-0 flex-col gap-3">
                   {analysis?.status === "failed" && (
-                    <p className="text-destructive">
+                    <p
+                      role="status"
+                      className="rounded-lg border border-destructive/25 bg-destructive-soft px-3 py-2 text-sm text-destructive"
+                    >
                       The analysis failed: {analysis.error}
                     </p>
                   )}
@@ -212,6 +325,15 @@ async function Call({ params }: Pick<PageProps<"/calls/[id]">, "params">) {
                   />
                 </div>
               )}
+            </Section>
+          )}
+
+          {actions.length > 0 && (
+            <Section
+              title="Integration actions"
+              description="Actions the agent ran through integrations during this call."
+            >
+              <ExecutionHistory rows={actions} />
             </Section>
           )}
 
@@ -240,7 +362,10 @@ async function Call({ params }: Pick<PageProps<"/calls/[id]">, "params">) {
 
           {promises.length > 0 && (
             <Section title="Follow-ups" description={NOTHING_AUTOMATIC}>
-              <ul className="divide-y rounded-xl border bg-card">
+              <ul
+                aria-label="Call follow-ups"
+                className="min-w-0 divide-y overflow-hidden rounded-xl border bg-card"
+              >
                 {promises.map((row) => (
                   <FollowUpItem
                     key={row.commitment.id}
@@ -257,9 +382,16 @@ async function Call({ params }: Pick<PageProps<"/calls/[id]">, "params">) {
             description="What each side said, with the agent's steps, tool runs and searches, in order."
           >
             {call.events?.length ? (
-              <ol className="flex flex-col gap-2">
+              <ol
+                aria-label="Call transcript"
+                className="flex min-w-0 flex-col gap-2"
+              >
                 {call.events.map((event, i) => (
-                  <li key={i} className="wrap-break-word">
+                  <li
+                    key={i}
+                    data-event-type={event.type}
+                    className="min-w-0 wrap-break-word"
+                  >
                     <Happened event={event} />
                   </li>
                 ))}
@@ -278,50 +410,40 @@ async function Call({ params }: Pick<PageProps<"/calls/[id]">, "params">) {
               title="Latency"
               description="Each caller turn, in milliseconds after the caller stopped speaking."
             >
-              <ol className="flex flex-col gap-1">
-                {call.latency.map((turn, i) => (
-                  <li key={i}>
-                    <span className="font-medium">Turn {i + 1}:</span>{" "}
-                    {turn.turn_type && (
-                      <span className="text-muted-foreground">
-                        ({turn.turn_type}){" "}
-                      </span>
-                    )}
-                    {[
-                      `transcript ${turn.stt_final}`,
-                      turn.llm_first_token !== null &&
-                        `reply begins ${turn.llm_first_token}`,
-                      turn.tts_first_byte !== null &&
-                        `voice begins ${turn.tts_first_byte}`,
-                      turn.audio_out !== null &&
-                        `caller hears it ${turn.audio_out}`,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                    {turn.trace && (
-                      <span className="block text-sm text-muted-foreground">
-                        {[
-                          turn.trace.turn_complete !== null &&
-                            `turn complete ${turn.trace.turn_complete}`,
-                          turn.trace.user_turn_end !== null &&
-                            `turn released ${turn.trace.user_turn_end}`,
-                          ...turn.trace.llm_requests.map(
-                            (request, requestIndex) =>
-                              request.provider_ttft != null &&
-                              `LLM ${requestIndex + 1} provider TTFT ${request.provider_ttft}`,
-                          ),
-                          ...turn.trace.functions.map(
-                            (fn) =>
-                              fn.duration !== null &&
-                              `${fn.name} tool wait ${fn.duration}`,
-                          ),
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
-                    )}
-                  </li>
-                ))}
+              <ol aria-label="Call latency" className="grid min-w-0 gap-2">
+                {call.latency.map((turn, i) => {
+                  const top = latencySummary(turn);
+                  const trace = latencyTrace(turn);
+                  return (
+                    <li
+                      key={i}
+                      data-turn={i + 1}
+                      className="min-w-0 overflow-hidden rounded-lg border bg-card"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 border-b bg-muted/20 px-3 py-2">
+                        <span className="font-medium">Turn {i + 1}:</span>
+                        {turn.turn_type && (
+                          <span className="text-xs text-muted-foreground">
+                            ({turn.turn_type})
+                          </span>
+                        )}
+                      </div>
+                      <p className="min-w-0 px-3 py-3 text-sm leading-5 wrap-break-word tabular-nums">
+                        {top}
+                      </p>
+                      {trace.length > 0 && (
+                        <div className="min-w-0 border-t px-3 py-3">
+                          <p className="mb-1 text-xs font-medium text-muted-foreground">
+                            Trace
+                          </p>
+                          <p className="min-w-0 text-xs leading-5 wrap-break-word tabular-nums text-muted-foreground">
+                            {trace.join(" · ")}
+                          </p>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ol>
             </Section>
           )}
@@ -331,37 +453,44 @@ async function Call({ params }: Pick<PageProps<"/calls/[id]">, "params">) {
   );
 }
 
-function Happened({ event }: { event: CallEvent }) {
+export function Happened({ event }: { event: CallEvent }) {
   switch (event.type) {
     case "heard":
     case "said":
       return (
-        <p>
-          <span className="font-medium">
+        <div
+          className={
+            event.type === "heard"
+              ? "mr-auto max-w-full rounded-lg bg-muted px-3 py-2 sm:max-w-[88%]"
+              : "ml-auto max-w-full rounded-lg border bg-card px-3 py-2 sm:max-w-[88%]"
+          }
+        >
+          <span className="block text-xs font-medium text-muted-foreground">
             {event.type === "heard" ? "Caller" : "Agent"}:
-          </span>{" "}
-          {event.text}
-        </p>
+          </span>
+          <p className="mt-1 min-w-0 text-sm leading-5 wrap-break-word">
+            {event.text}
+          </p>
+        </div>
       );
     case "step":
-      return <p className="text-muted-foreground">Step: {event.name}</p>;
+      return (
+        <p className="min-w-0 rounded-lg border bg-muted/20 px-3 py-2 text-xs leading-5 text-muted-foreground wrap-break-word">
+          <span className="font-medium">Step:</span> {event.name}
+        </p>
+      );
     case "collected":
       return (
-        <p className="text-muted-foreground">
+        <p className="min-w-0 rounded-lg border bg-muted/20 px-3 py-2 text-xs leading-5 text-muted-foreground wrap-break-word">
           Saved{" "}
           {Object.entries(event.fields)
             .map(([field, value]) => `${field}: ${String(value)}`)
             .join(" · ")}
         </p>
       );
-    case "backchannel":
-    case "clarification":
-    case "not_understood":
-    case "time_warning":
-      return <Activity event={event} />;
     default:
       return (
-        <div className="rounded-lg border p-2">
+        <div className="min-w-0 rounded-lg border bg-muted/20 px-3 py-2 text-xs leading-5 wrap-break-word">
           <Activity event={event} />
         </div>
       );

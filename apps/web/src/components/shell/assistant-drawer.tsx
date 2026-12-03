@@ -117,7 +117,12 @@ export function AssistantDrawer() {
           >
             <MicIcon aria-hidden />
           </Button>
-          <Button type="submit" size="icon" aria-label="Send" disabled={!draft.trim()}>
+          <Button
+            type="submit"
+            size="icon"
+            aria-label="Send"
+            disabled={!draft.trim()}
+          >
             <SendIcon aria-hidden />
           </Button>
         </form>
@@ -142,7 +147,9 @@ function Bubble({
           : "self-start bg-muted",
       )}
     >
-      <span className="sr-only">{from === "you" ? "You: " : "Assistant: "}</span>
+      <span className="sr-only">
+        {from === "you" ? "You: " : "Assistant: "}
+      </span>
       {children}
     </p>
   );

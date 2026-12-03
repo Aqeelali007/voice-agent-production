@@ -64,10 +64,12 @@ export type EndpointCall = {
 
 export type EndpointResult = {
   ok: boolean;
+  retryable?: boolean;
   status?: number;
   ms: number;
   body?: unknown; // parsed JSON when the endpoint sends JSON, else text
   error?: string; // why it failed, in the user's words
+  executionId?: string; // the integration_executions row, set by the coordinator
 };
 
 const MAX_BYTES = 64 * 1024;

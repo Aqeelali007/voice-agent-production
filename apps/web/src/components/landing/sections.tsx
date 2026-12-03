@@ -39,12 +39,12 @@ export function LandingSection({
     >
       <div className="mx-auto max-w-6xl px-4 py-16 md:py-20">
         <div className="mb-10 flex max-w-2xl flex-col gap-3">
-          <p className="text-xs font-medium tracking-wide text-primary uppercase">
+          <p className="text-xs font-medium tracking-wide text-highlight-foreground uppercase">
             {eyebrow}
           </p>
           <h2
             id={`${id}-title`}
-            className="text-2xl font-semibold tracking-tight text-balance sm:text-3xl"
+            className="text-3xl leading-[1.15] tracking-[-0.02em] text-balance sm:text-4xl md:text-5xl"
           >
             {title}
           </h2>
@@ -83,12 +83,12 @@ export function HowItWorks() {
       {STEPS.map(([title, text], i) => (
         <li
           key={title}
-          className="flex flex-col gap-3 rounded-xl border bg-card p-5"
+          className="flex flex-col gap-3 rounded-xl border bg-card p-5 shadow-elevated"
         >
-          <span className="grid size-7 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
+          <span className="grid size-8 place-items-center rounded-lg bg-primary text-sm font-semibold text-primary-foreground">
             {i + 1}
           </span>
-          <h3 className="font-semibold">{title}</h3>
+          <h3 className="font-heading text-xl">{title}</h3>
           <p className="text-muted-foreground">{text}</p>
         </li>
       ))}
@@ -135,10 +135,12 @@ export function Capabilities() {
       {CAPABILITIES.map(([Icon, title, text]) => (
         <li
           key={title}
-          className="flex flex-col gap-2 rounded-xl border bg-card p-5"
+          className="flex flex-col gap-2 rounded-xl border bg-card p-5 shadow-elevated transition-colors hover:border-highlight"
         >
-          <Icon className="size-5 text-primary" aria-hidden />
-          <h3 className="font-semibold">{title}</h3>
+          <span className="mb-1 grid size-9 place-items-center rounded-lg bg-highlight-soft text-highlight-foreground">
+            <Icon className="size-5" aria-hidden />
+          </span>
+          <h3 className="font-heading text-xl">{title}</h3>
           <p className="text-muted-foreground">{text}</p>
         </li>
       ))}
@@ -160,7 +162,7 @@ export function LanguagesAndVoices() {
         {LANGUAGES.map(([native, name]) => (
           <li
             key={name}
-            className="flex flex-col gap-1 rounded-xl border bg-card p-4"
+            className="flex flex-col gap-1 rounded-xl border bg-card p-4 shadow-elevated"
           >
             <span
               lang={
@@ -174,8 +176,10 @@ export function LanguagesAndVoices() {
           </li>
         ))}
       </ul>
-      <div className="flex flex-col justify-center gap-3 rounded-xl border bg-card p-5">
-        <h3 className="font-semibold">Voices you can hear before you choose</h3>
+      <div className="flex flex-col justify-center gap-3 rounded-xl border-gradient p-6 shadow-elevated">
+        <h3 className="font-heading text-xl">
+          Voices you can hear before you choose
+        </h3>
         <p className="text-muted-foreground">
           Pick from 261 natural Indian voices, or bring your own cloned voice.
           Preview any of them before you choose. The voice you test in the
@@ -213,10 +217,15 @@ export function Security() {
   return (
     <ul className="grid gap-4 sm:grid-cols-2">
       {SAFEGUARDS.map(([Icon, title, text]) => (
-        <li key={title} className="flex gap-4 rounded-xl border bg-card p-5">
-          <Icon className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden />
+        <li
+          key={title}
+          className="flex gap-4 rounded-xl border bg-card p-5 shadow-elevated"
+        >
+          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-highlight-soft text-highlight-foreground">
+            <Icon className="size-5" aria-hidden />
+          </span>
           <div className="flex flex-col gap-1">
-            <h3 className="font-semibold">{title}</h3>
+            <h3 className="font-heading text-xl">{title}</h3>
             <p className="text-muted-foreground">{text}</p>
           </div>
         </li>
@@ -227,15 +236,19 @@ export function Security() {
 
 export function FinalCta() {
   return (
-    <div className="flex flex-col items-center gap-5 rounded-2xl border bg-card px-6 py-12 text-center">
-      <h2 className="text-2xl font-semibold tracking-tight text-balance sm:text-3xl">
+    <div className="relative flex flex-col items-center gap-5 overflow-hidden rounded-2xl border-gradient px-6 py-14 text-center shadow-elevated">
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 bg-glow"
+      />
+      <h2 className="relative text-3xl leading-[1.15] tracking-[-0.02em] text-balance sm:text-4xl md:text-5xl">
         Your first agent starts with one sentence.
       </h2>
-      <p className="max-w-lg text-base text-muted-foreground">
+      <p className="relative max-w-lg text-base text-muted-foreground">
         Sign in with Google, describe your business, and see the call flow your
         agent would follow.
       </p>
-      <ButtonLink href="/dashboard" size="lg">
+      <ButtonLink href="/dashboard" size="lg" className="relative h-10 px-4">
         Build your first AI voice agent
         <ArrowRightIcon aria-hidden />
       </ButtonLink>

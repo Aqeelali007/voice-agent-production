@@ -4,7 +4,8 @@ import { Suspense } from "react";
 
 import { ButtonLink } from "@/components/button-link";
 import { PageBody, PageHeader } from "@/components/page";
-import { SampleBadge } from "@/components/sample-badge";
+import { creditOverview } from "@/server/billing/credits";
+import { callPricing } from "@/server/telephony/call-minutes";
 import { requireOrg } from "@/server/tenancy";
 
 import { BillingSkeleton } from "./billing-skeleton";
@@ -20,7 +21,6 @@ export default function BillingPage() {
         description="Your balance, what calls cost, and your statements."
         icon={WalletIcon}
       >
-        <SampleBadge />
         <ButtonLink href="/billing/add" size="sm">
           <PlusIcon data-icon="inline-start" aria-hidden />
           Add credits
@@ -35,8 +35,11 @@ export default function BillingPage() {
   );
 }
 
-/** Sample data, but only for a signed-in workspace (requireOrg redirects to sign-in). */
 async function Billing() {
-  await requireOrg();
-  return <BillingView />;
+  return (
+    <BillingView
+      credits={await creditOverview(await requireOrg())}
+      pricing={callPricing() ?? null}
+    />
+  );
 }

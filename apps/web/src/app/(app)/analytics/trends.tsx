@@ -44,7 +44,11 @@ export function CallsOverTime({
   return (
     <div aria-hidden className="h-52 w-full">
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart accessibilityLayer={false} data={days} margin={{ top: 8, right: 8, bottom: 0, left: -20 }}>
+        <BarChart
+          accessibilityLayer={false}
+          data={days}
+          margin={{ top: 8, right: 8, bottom: 0, left: -20 }}
+        >
           <CartesianGrid vertical={false} stroke="var(--border)" />
           <XAxis
             dataKey="label"
@@ -78,7 +82,12 @@ export function CallsOverTime({
   );
 }
 
-export type Stage = { stage: string; count: number; share: number | null; href?: string };
+export type Stage = {
+  stage: string;
+  count: number;
+  share: number | null;
+  href?: string;
+};
 
 /** Calls → connected → successful, each bar with its count and share of all calls. */
 export function Funnel({ stages }: { stages: Stage[] }) {
@@ -142,10 +151,19 @@ export function OutcomesBar({ outcomes }: { outcomes: OutcomeSlice[] }) {
     <div className="flex flex-col gap-3">
       <div aria-hidden className="h-10 w-full">
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart accessibilityLayer={false} layout="vertical" data={[row]} margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+          <BarChart
+            accessibilityLayer={false}
+            layout="vertical"
+            data={[row]}
+            margin={{ top: 0, right: 0, bottom: 0, left: 0 }}
+          >
             <XAxis type="number" hide domain={[0, total]} />
             <YAxis type="category" hide />
-            <Tooltip {...TIP} cursor={false} labelFormatter={() => "Outcomes"} />
+            <Tooltip
+              {...TIP}
+              cursor={false}
+              labelFormatter={() => "Outcomes"}
+            />
             {outcomes.map((o, i) => (
               <Bar
                 key={o.outcome}
@@ -187,7 +205,8 @@ export function OutcomesBar({ outcomes }: { outcomes: OutcomeSlice[] }) {
               {o.label}
             </Link>
             <span className="ml-auto text-muted-foreground tabular-nums">
-              {callsText(o.calls)} · {formatPercent(total ? o.calls / total : null)}
+              {callsText(o.calls)} ·{" "}
+              {formatPercent(total ? o.calls / total : null)}
             </span>
           </li>
         ))}

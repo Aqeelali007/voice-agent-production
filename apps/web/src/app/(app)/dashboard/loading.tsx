@@ -9,7 +9,7 @@ export default function Loading() {
     <>
       <PageHeader title="Home" icon={HouseIcon} />
       <PageBody>
-        <div className="mx-auto w-full max-w-4xl">
+        <div className="mx-auto min-w-0 w-full max-w-5xl">
           <HomeSkeleton />
         </div>
       </PageBody>

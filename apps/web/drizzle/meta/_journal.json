@@ -141,6 +141,167 @@
       "when": 1794858153324,
       "tag": "0019_call_quality",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1795366175713,
+      "tag": "0020_telephony",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1795366195730,
+      "tag": "0021_telephony_force_rls_and_routing",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1795374932736,
+      "tag": "0022_telephony_nonces_and_connected",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1795446065806,
+      "tag": "0023_credits",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1795446080435,
+      "tag": "0024_credits_force_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1795447222664,
+      "tag": "0025_managed_numbers",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1795447226337,
+      "tag": "0026_managed_numbers_renewals",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1795448514510,
+      "tag": "0027_managed_numbers_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1795448518153,
+      "tag": "0028_sweep_pending_numbers",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1795449160714,
+      "tag": "0029_call_minutes",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1795449982747,
+      "tag": "0030_stale_managed_calls",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796064759608,
+      "tag": "0031_creation_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796064763437,
+      "tag": "0032_creation_sessions_force_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796141987693,
+      "tag": "0033_action_integrations",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796143466307,
+      "tag": "0034_integration_oauth_states",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796149783965,
+      "tag": "0035_integration_execution_results",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796156438353,
+      "tag": "0036_agent_action_grants_immutable",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796162000000,
+      "tag": "0037_integration_oauth_clients",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796170000000,
+      "tag": "0038_whatsapp",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796260000000,
+      "tag": "0039_call_caller_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796286189018,
+      "tag": "0040_voicelink",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796288343196,
+      "tag": "0041_call_carrier",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796306983687,
+      "tag": "0042_voicelink_stock",
+      "breakpoints": true
     }
   ]
 }

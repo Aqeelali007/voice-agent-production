@@ -6,7 +6,13 @@ import { useState } from "react";
 import { SampleBadge } from "@/components/sample-badge";
 import { EmptyState } from "@/components/empty-state";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardAction,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -43,11 +49,16 @@ export function DoNotCallList() {
             Do-not-call list <SampleBadge />
           </CardTitle>
           <CardDescription>
-            Your employees never call these numbers. Not saved yet: the list resets when you leave the page.
+            Your employees never call these numbers. Not saved yet: the list
+            resets when you leave the page.
           </CardDescription>
         </div>
       </CardHeader>
-      <form onSubmit={add} noValidate className="flex flex-wrap items-start gap-2 border-b px-4 py-3">
+      <form
+        onSubmit={add}
+        noValidate
+        className="flex flex-wrap items-start gap-2 border-b px-4 py-3"
+      >
         <div className="grid min-w-60 flex-1 gap-1">
           <label htmlFor="dnc-number" className="sr-only">
             Phone number
@@ -98,7 +109,9 @@ export function DoNotCallList() {
                     variant="ghost"
                     size="icon-sm"
                     aria-label={`Remove ${n}`}
-                    onClick={() => setNumbers((all) => all.filter((x) => x !== n))}
+                    onClick={() =>
+                      setNumbers((all) => all.filter((x) => x !== n))
+                    }
                   >
                     <Trash2Icon aria-hidden />
                   </Button>
@@ -118,7 +131,9 @@ const CONSENT = consentLog();
 export function ConsentLog() {
   function download() {
     // The byte-order mark makes Excel read UTF-8, so names in Telugu or Hindi show as written.
-    const blob = new Blob(["﻿", consentCsv(CONSENT)], { type: "text/csv;charset=utf-8" });
+    const blob = new Blob(["﻿", consentCsv(CONSENT)], {
+      type: "text/csv;charset=utf-8",
+    });
     const url = URL.createObjectURL(blob);
     const link = Object.assign(document.createElement("a"), {
       href: url,
@@ -135,12 +150,15 @@ export function ConsentLog() {
           <CardTitle className="flex items-center gap-2">
             Consent log <SampleBadge />
           </CardTitle>
-          <CardDescription>The notice each caller heard at the start of the call.</CardDescription>
+          <CardDescription>
+            The notice each caller heard at the start of the call.
+          </CardDescription>
         </div>
         <CardAction>
           <Button variant="outline" size="sm" onClick={download}>
             <DownloadIcon data-icon="inline-start" aria-hidden />
-            Export {CONSENT.length} {CONSENT.length === 1 ? "row" : "rows"} (CSV)
+            Export {CONSENT.length} {CONSENT.length === 1 ? "row" : "rows"}{" "}
+            (CSV)
           </Button>
         </CardAction>
       </CardHeader>
@@ -157,10 +175,14 @@ export function ConsentLog() {
             <TableRow key={row.callId}>
               <TableCell>
                 <p className="font-medium">{row.caller}</p>
-                <p className="font-mono text-xs text-muted-foreground">{row.phone}</p>
+                <p className="font-mono text-xs text-muted-foreground">
+                  {row.phone}
+                </p>
               </TableCell>
               <TableCell>{row.notice}</TableCell>
-              <TableCell className="text-right text-muted-foreground">{row.when}</TableCell>
+              <TableCell className="text-right text-muted-foreground">
+                {row.when}
+              </TableCell>
             </TableRow>
           ))}
         </TableBody>

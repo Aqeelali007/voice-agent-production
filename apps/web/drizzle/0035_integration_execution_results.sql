@@ -1,0 +1,2 @@
+ALTER TABLE "integration_executions" ADD COLUMN "normalized_result" jsonb;--> statement-breakpoint
+ALTER TABLE "integration_executions" ADD CONSTRAINT "integration_executions_result_bounded" CHECK ("integration_executions"."normalized_result" is null or octet_length("integration_executions"."normalized_result"::text) <= 4096);

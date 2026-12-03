@@ -134,6 +134,10 @@ export function validateWorkflow(spec: AgentSpec): WorkflowIssue[] {
         add("dead_end", `${name(n.id)} never leads to the end of the call.`, { node: n.id });
   }
 
+  // Only with a prompt: older agents may start without one.
+  if (spec.prompt && !nodes.some((n) => n.type === "greeting"))
+    add("no_greeting", "The flow needs a greeting.");
+
   return issues;
 }
 

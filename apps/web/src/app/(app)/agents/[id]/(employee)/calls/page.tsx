@@ -8,15 +8,22 @@ import {
   CallLog,
   type CallLogRow,
 } from "@/app/(app)/agents/[id]/_components/call-log";
+import { CallNumberForm } from "@/app/(app)/agents/[id]/(employee)/calls/call-number-form";
+import { PhoneNumberForm } from "@/app/(app)/agents/[id]/(employee)/calls/phone-number-form";
 import { ButtonLink } from "@/components/button-link";
 import { PageBody } from "@/components/page";
 import { StatTiles } from "@/components/stat-tiles";
-import { Card, CardAction, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatDateTime, formatSeconds, languageName } from "@/lib/format";
 import { getAgent } from "@/server/agents/agents";
+import { STATUS_INFO } from "@/server/agents/lifecycle";
 import { callKind, callResult, listCalls } from "@/server/calls/calls";
+import { outboundProblem } from "@/server/telephony/outbound";
+import { CALL_PRICE_HELP, callPricing } from "@/server/telephony/call-minutes";
+import { agentPhoneNumbers } from "@/server/telephony/telephony";
 import { requireOrg } from "@/server/tenancy";
+import { canManage } from "@/server/workspace";
 
 export const metadata: Metadata = { title: "Answer calls" };
 
@@ -51,16 +58,17 @@ export default function AnswerCallsPage({
   );
 }
 
-async function AnswerCalls({
+export async function AnswerCalls({
   params,
 }: Pick<PageProps<"/agents/[id]/calls">, "params">) {
   const { id } = await params;
   const parsed = z.uuid().safeParse(id);
   if (!parsed.success) notFound();
   const scope = await requireOrg();
-  const [found, calls] = await Promise.all([
+  const [found, calls, phone] = await Promise.all([
     getAgent(scope, parsed.data),
     listCalls(scope, { agent: parsed.data }),
+    agentPhoneNumbers(scope, parsed.data),
   ]);
   if (!found) notFound();
   const { spec } = found;
@@ -73,6 +81,7 @@ async function AnswerCalls({
     return {
       id: c.id,
       kind: callKind(c),
+      phone: c.channel === "phone",
       result: callResult(c),
       failed: c.status === "failed",
       who: c.channel === "phone" ? null : c.user,
@@ -92,6 +101,10 @@ async function AnswerCalls({
     (n) => (n.type === "greeting" || n.type === "call_start") && n.say,
   )?.say;
   const handoff = spec?.handoff ?? DEFAULT_HANDOFF;
+  const inUse = found.versions.find(
+    (v) => v.id === found.agent.deployedVersionId,
+  );
+  const online = STATUS_INFO[found.agent.status].group === "online";
 
   return (
     <PageBody>
@@ -132,11 +145,7 @@ async function AnswerCalls({
                 {opening ? `“${opening}”` : "Not written yet"}
               </dd>
               <dd>
-                <ButtonLink
-                  href={`${base}/flow/simple`}
-                  variant="ghost"
-                  size="sm"
-                >
+                <ButtonLink href={`${base}/flow`} variant="ghost" size="sm">
                   Edit
                 </ButtonLink>
               </dd>
@@ -179,11 +188,6 @@ async function AnswerCalls({
                   </ul>
                 )}
               </dd>
-              <dd>
-                <ButtonLink href={`${base}/settings`} variant="ghost" size="sm">
-                  Edit
-                </ButtonLink>
-              </dd>
             </dl>
           ) : (
             <p className="p-4 text-muted-foreground">
@@ -195,21 +199,86 @@ async function AnswerCalls({
           <CardHeader>
             <CardTitle>Phone number</CardTitle>
           </CardHeader>
-          <p className="p-4 text-muted-foreground">
-            Not available yet: phone numbers can&apos;t be connected. For now,
-            talk to it on the Test page.
-          </p>
+          <div className="grid gap-3 p-4">
+            {phone.numbers.length === 0 ? (
+              <p className="text-muted-foreground">
+                No phone numbers yet. The workspace&apos;s owners and admins can
+                get a number on Phone numbers, paid from credits.
+              </p>
+            ) : (
+              <PhoneNumberForm
+                agentId={id}
+                transfers={
+                  phone.inUse
+                    ? phone.inUse.transfersTo
+                      ? `Version ${phone.inUse.version}, in use, hands calls to a person at ${phone.inUse.transfersTo}.`
+                      : `Version ${phone.inUse.version}, in use, doesn't hand calls to a person.`
+                    : undefined
+                }
+                problem={
+                  canManage(scope)
+                    ? undefined
+                    : "Only the workspace's owners and admins can change the agent's number."
+                }
+                assigned={phone.assigned?.id ?? null}
+                numbers={phone.numbers.map((n) => ({
+                  id: n.id,
+                  number: n.number,
+                  provider: n.provider,
+                  agent:
+                    n.agentId && n.agentId !== id
+                      ? (n.agent ?? "another agent")
+                      : null,
+                }))}
+              />
+            )}
+            <p className="text-xs text-muted-foreground">
+              The number answers only while this agent is online, with the
+              version in use{inUse ? ` (version ${inUse.number})` : ""}.{" "}
+              {online
+                ? "It's online now."
+                : "It's offline now, so calls to its number are hung up."}
+            </p>
+            {phone.managed && (
+              <p className="text-xs text-muted-foreground">
+                {callPricing()?.text ?? CALL_PRICE_HELP}
+              </p>
+            )}
+            {phone.numbers.length === 0 && (
+              <ButtonLink
+                href="/numbers"
+                variant="outline"
+                size="sm"
+                className="w-fit"
+              >
+                Open phone numbers
+              </ButtonLink>
+            )}
+          </div>
         </Card>
       </div>
+
+      {phone.numbers.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Call a number</CardTitle>
+          </CardHeader>
+          <div className="max-w-xl p-4">
+            <CallNumberForm
+              agentId={id}
+              from={phone.assigned?.number ?? null}
+              problem={outboundProblem(scope, {
+                hasNumber: Boolean(phone.assigned),
+                online,
+              })}
+            />
+          </div>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>
           <CardTitle>Call log</CardTitle>
-          <CardAction>
-            <ButtonLink href={`/calls?agent=${id}`} variant="ghost" size="sm">
-              Open the full list
-            </ButtonLink>
-          </CardAction>
         </CardHeader>
         <CallLog rows={rows} />
       </Card>

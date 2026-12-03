@@ -41,7 +41,9 @@ describe("do-not-call list", () => {
   test("finds a duplicate written with or without +91 or a leading 0", () => {
     for (const same of ["98450 21734", "098450 21734", "91 98450 21734"])
       expect(doNotCallError(same, list)).toMatch(/already/);
-    expect(doNotCallError("+91 98450 21734", ["09845021734"])).toMatch(/already/);
+    expect(doNotCallError("+91 98450 21734", ["09845021734"])).toMatch(
+      /already/,
+    );
     expect(doNotCallError("98450 21735", list)).toBeNull();
   });
 });

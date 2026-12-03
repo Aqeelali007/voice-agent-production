@@ -20,12 +20,21 @@ describe("home setup steps", () => {
       agents: [{ status: "CONFIGURING", group: "setup" }],
       realCall: false,
     });
-    expect(done(steps)).toMatchObject({ hire: true, setup: false, online: false });
+    expect(done(steps)).toMatchObject({
+      hire: true,
+      setup: false,
+      online: false,
+    });
   });
 
   test("an approved or offline agent is set up; an online one is live", () => {
     expect(
-      done(homeSteps({ agents: [{ status: "APPROVED", group: "setup" }], realCall: false })),
+      done(
+        homeSteps({
+          agents: [{ status: "APPROVED", group: "setup" }],
+          realCall: false,
+        }),
+      ),
     ).toMatchObject({ setup: true, online: false });
     expect(
       done(

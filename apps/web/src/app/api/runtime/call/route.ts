@@ -9,16 +9,22 @@ import {
 } from "@/server/calls/calls";
 import { analyseCallOnce } from "@/server/improvements/analysis";
 import { refreshRecommendations } from "@/server/improvements/recommendations";
-import { fail, sessionOf, UNAUTHORIZED } from "@/server/runtime/http";
+import { fail, runtimeSession, UNAUTHORIZED } from "@/server/runtime/http";
 
 /** The voice runtime reports that the session's call started. */
 export async function POST(request: NextRequest) {
-  const session = sessionOf(request);
+  const session = await runtimeSession(request);
   if (!session) return UNAUTHORIZED();
   const body = CallStart.safeParse(await request.json().catch(() => undefined));
   if (!body.success) return fail(400, "Say whether it's a voice or text call.");
   const startedAt = await startCall(session, body.data);
-  // When the call started, the first connection's on a reconnect: the runtime times the call from it.
+  if (startedAt === null)
+    return fail(
+      400,
+      "The call's channel isn't the one its session was made for.",
+    );
+  if (!startedAt && session.channel === "phone") return UNAUTHORIZED(); // it finished after runtimeSession's check
+  // Where the runtime's time limit starts: a phone call's first connection (never its ringing), else the call's start.
   return NextResponse.json({
     ok: true,
     started_at: startedAt?.toISOString() ?? null,
@@ -27,10 +33,14 @@ export async function POST(request: NextRequest) {
 
 /** The voice runtime reports that the session's call ended, with what happened in it. */
 export async function PATCH(request: NextRequest) {
-  const session = sessionOf(request);
+  const session = await runtimeSession(request, { reporting: true });
   if (!session) return UNAUTHORIZED();
   const body = CallEnd.safeParse(await request.json().catch(() => undefined));
-  if (!body.success) return fail(400, "That isn't a call record.");
+  if (
+    !body.success ||
+    (body.data.connected_seconds !== undefined && session.channel !== "phone")
+  )
+    return fail(400, "That isn't a call record.");
   if (await endCall(session, body.data)) {
     // The runtime doesn't wait for either: they run after the answer.
     after(() => summarize(session));

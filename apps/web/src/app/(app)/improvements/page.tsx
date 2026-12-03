@@ -271,9 +271,8 @@ function RecommendationCard({ r }: { r: Recommendation }) {
           {r.decidedAt && ` on ${formatDateTime(r.decidedAt)}`}
           {r.appliedVersion !== null && (
             <>
-              , added to version {r.appliedVersion}, a draft. Scenario tests
-              aren&apos;t run automatically: run them and approve the version on
-              the{" "}
+              , added to version {r.appliedVersion}, a draft. Approve the
+              version on the{" "}
               <Link
                 href={`/agents/${r.agentId}/review`}
                 className="underline underline-offset-4"

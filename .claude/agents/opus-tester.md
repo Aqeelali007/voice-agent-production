@@ -1,7 +1,8 @@
 ---
 name: opus-tester
 description: Proactively use to create tests, validate implementations, execute unit and integration tests, identify regressions and verify feature acceptance criteria.
-model: claude-opus-5-5
+model: claude-sonnet-5-5
+effort: medium
 tools: Read, Grep, Glob, Bash, Write, Edit
 ---
 

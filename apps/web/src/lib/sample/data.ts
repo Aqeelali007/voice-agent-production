@@ -168,8 +168,7 @@ export const SAMPLE_LEADS: SampleLead[] = SAMPLE_CALLS.map((c, i) => ({
   id: `lead_${c.id.slice(5)}`,
   name: c.contact,
   phone: c.phone,
-  interest:
-    c.outcome === "Qualified" ? (i % 4 === 0 ? "Hot" : "Warm") : "Cold",
+  interest: c.outcome === "Qualified" ? (i % 4 === 0 ? "Hot" : "Warm") : "Cold",
   source: "Incoming call",
   pendingCallback: c.outcome === "No response" && c.talkSeconds >= 15,
   callIds: [c.id],
@@ -255,28 +254,141 @@ export type SampleVoice = {
   rating: number; // 1–5
 };
 
-const VOICE_ROWS: [string, string, "F" | "M", string, Tier, string, number][] = [
-  ["IN-F-01", "Kavya", "F", "English, Hindi", "Standard", "Warm and steady", 4],
-  ["IN-F-02", "Diya", "F", "English, Hindi", "Premium", "Bright and quick", 5],
-  ["IN-F-03", "Lakshmi", "F", "Tamil, English", "Standard", "Calm and clear", 4],
-  ["IN-F-04", "Anu", "F", "English, Kannada", "Standard", "Friendly front desk", 5],
-  ["IN-F-05", "Sneha", "F", "Marathi, Hindi", "Premium", "Soft and patient", 4],
-  ["IN-F-06", "Ritu", "F", "Hindi", "Standard", "Crisp and formal", 3],
-  ["IN-F-07", "Nandini", "F", "Telugu, English", "Premium", "Gentle and reassuring", 5],
-  ["IN-F-08", "Pooja", "F", "Gujarati, Hindi", "Standard", "Upbeat", 4],
-  ["IN-F-09", "Aisha", "F", "English, Urdu", "Premium", "Polished and warm", 5],
-  ["IN-F-10", "Meghna", "F", "Bengali, English", "Standard", "Even and natural", 4],
-  ["IN-M-01", "Rohan", "M", "English, Hindi", "Standard", "Relaxed and friendly", 4],
-  ["IN-M-02", "Karthik", "M", "Tamil, English", "Premium", "Deep and confident", 5],
-  ["IN-M-03", "Arav", "M", "Hindi", "Standard", "Plain and direct", 3],
-  ["IN-M-04", "Sameer", "M", "English, Urdu", "Premium", "Smooth and measured", 4],
-  ["IN-M-05", "Vivek", "M", "Kannada, English", "Standard", "Easygoing", 4],
-  ["IN-M-06", "Aditya", "M", "Marathi, Hindi", "Standard", "Clear and quick", 3],
-  ["IN-M-07", "Harish", "M", "Telugu, English", "Premium", "Warm baritone", 5],
-  ["IN-M-08", "Dev", "M", "English", "Standard", "Neutral and calm", 4],
-  ["IN-M-09", "Imran", "M", "Hindi, Urdu", "Premium", "Rich and friendly", 4],
-  ["IN-M-10", "Nikhil", "M", "Bengali, English", "Standard", "Light and lively", 3],
-];
+const VOICE_ROWS: [string, string, "F" | "M", string, Tier, string, number][] =
+  [
+    [
+      "IN-F-01",
+      "Kavya",
+      "F",
+      "English, Hindi",
+      "Standard",
+      "Warm and steady",
+      4,
+    ],
+    [
+      "IN-F-02",
+      "Diya",
+      "F",
+      "English, Hindi",
+      "Premium",
+      "Bright and quick",
+      5,
+    ],
+    [
+      "IN-F-03",
+      "Lakshmi",
+      "F",
+      "Tamil, English",
+      "Standard",
+      "Calm and clear",
+      4,
+    ],
+    [
+      "IN-F-04",
+      "Anu",
+      "F",
+      "English, Kannada",
+      "Standard",
+      "Friendly front desk",
+      5,
+    ],
+    [
+      "IN-F-05",
+      "Sneha",
+      "F",
+      "Marathi, Hindi",
+      "Premium",
+      "Soft and patient",
+      4,
+    ],
+    ["IN-F-06", "Ritu", "F", "Hindi", "Standard", "Crisp and formal", 3],
+    [
+      "IN-F-07",
+      "Nandini",
+      "F",
+      "Telugu, English",
+      "Premium",
+      "Gentle and reassuring",
+      5,
+    ],
+    ["IN-F-08", "Pooja", "F", "Gujarati, Hindi", "Standard", "Upbeat", 4],
+    [
+      "IN-F-09",
+      "Aisha",
+      "F",
+      "English, Urdu",
+      "Premium",
+      "Polished and warm",
+      5,
+    ],
+    [
+      "IN-F-10",
+      "Meghna",
+      "F",
+      "Bengali, English",
+      "Standard",
+      "Even and natural",
+      4,
+    ],
+    [
+      "IN-M-01",
+      "Rohan",
+      "M",
+      "English, Hindi",
+      "Standard",
+      "Relaxed and friendly",
+      4,
+    ],
+    [
+      "IN-M-02",
+      "Karthik",
+      "M",
+      "Tamil, English",
+      "Premium",
+      "Deep and confident",
+      5,
+    ],
+    ["IN-M-03", "Arav", "M", "Hindi", "Standard", "Plain and direct", 3],
+    [
+      "IN-M-04",
+      "Sameer",
+      "M",
+      "English, Urdu",
+      "Premium",
+      "Smooth and measured",
+      4,
+    ],
+    ["IN-M-05", "Vivek", "M", "Kannada, English", "Standard", "Easygoing", 4],
+    [
+      "IN-M-06",
+      "Aditya",
+      "M",
+      "Marathi, Hindi",
+      "Standard",
+      "Clear and quick",
+      3,
+    ],
+    [
+      "IN-M-07",
+      "Harish",
+      "M",
+      "Telugu, English",
+      "Premium",
+      "Warm baritone",
+      5,
+    ],
+    ["IN-M-08", "Dev", "M", "English", "Standard", "Neutral and calm", 4],
+    ["IN-M-09", "Imran", "M", "Hindi, Urdu", "Premium", "Rich and friendly", 4],
+    [
+      "IN-M-10",
+      "Nikhil",
+      "M",
+      "Bengali, English",
+      "Standard",
+      "Light and lively",
+      3,
+    ],
+  ];
 
 export const SAMPLE_VOICES: SampleVoice[] = VOICE_ROWS.map(
   ([code, name, g, languages, tier, description, rating]) => ({
@@ -288,31 +400,6 @@ export const SAMPLE_VOICES: SampleVoice[] = VOICE_ROWS.map(
     description,
     rating,
   }),
-);
-
-export type SampleNumber = {
-  number: string;
-  kind: "Mobile" | "Landline";
-  monthlyPrice: number; // ₹
-};
-
-// 30 mobile and 20 Bengaluru landline numbers, built from a fixed pattern so they never change.
-export const SAMPLE_NUMBERS: SampleNumber[] = Array.from(
-  { length: 50 },
-  (_, i): SampleNumber => {
-    const tail = String(1000 + ((i * 7919) % 9000)).padStart(4, "0");
-    return i < 30
-      ? {
-          number: `+91 98${String(40 + (i % 10))}0 ${String(10 + i)}${tail.slice(0, 3)}`,
-          kind: "Mobile",
-          monthlyPrice: i % 10 === 0 ? 999 : 499,
-        }
-      : {
-          number: `+91 80 4${String(100 + i)} ${tail}`,
-          kind: "Landline",
-          monthlyPrice: 299,
-        };
-  },
 );
 
 export const SAMPLE_CREDITS = {
@@ -335,7 +422,6 @@ export const SAMPLE_PACKS: CreditPack[] = [
   { id: "p5000", credits: 5000, bonus: 500, rupees: 5000 },
   { id: "p10000", credits: 10000, bonus: 1500, rupees: 10000 },
 ];
-export const CUSTOM_TOPUP = { min: 200, max: 100000 }; // ₹
 
 export const SAMPLE_INCOMING_SETUP = [
   { id: "number", title: "Get a phone number", done: false },
@@ -379,7 +465,7 @@ export const SAMPLE_ASSISTANT = {
     {
       prompt: "How do I get a phone number?",
       reply:
-        "Open Numbers & channels, pick a mobile or landline number, and press Next to connect it to an employee.",
+        "Open Phone numbers, verify your business with Vobiz, and buy a number with your credits. Then put an agent on it from its Answer calls tab.",
     },
   ],
   fallback:

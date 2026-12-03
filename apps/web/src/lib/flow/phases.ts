@@ -18,8 +18,7 @@ import {
   type Workflow,
 } from "@/lib/flow/ops";
 
-// The simple call flow: a projection of the same spec.workflow the detailed editor edits, grouped into
-// a few phases by step type, plus the handful of edits a business owner needs. Each edit is a pure
+// The call flow editor's model: a projection of spec.workflow, grouped into a few phases by step type, plus the handful of edits a business owner needs. Each edit is a pure
 // function returning the new workflow, the reason it isn't possible, or (for an edit that removes or
 // bypasses detailed logic) what it would change, to confirm first. No edit adds a flow problem.
 
@@ -105,7 +104,7 @@ export function phasesOf(workflow: Workflow): Phase[] {
     .filter((p) => p.steps.length > 0);
 }
 
-const CHANGE_ORDER = "Change its order in the detailed flow.";
+const CHANGE_ORDER = "Its order can't be changed here.";
 export const REASONS = {
   start: "The call always starts here.",
   greetingFirst: "The greeting always comes first.",
@@ -115,9 +114,9 @@ export const REASONS = {
   required: "Every call needs this phase.",
   only: (what: string) => `This is the only ${what}; the call needs it.`,
   waysOut: (step: string) =>
-    `${step} has other ways out (branches, a failure path or a hand-over). Change it in the detailed flow.`,
+    `${step} has other ways out (branches, a failure path or a hand-over). It can't be changed here.`,
   stops: (step: string) =>
-    `${step} ends the call's path, so callers would have nowhere to go. Change it in the detailed flow.`,
+    `${step} ends the call's path, so callers would have nowhere to go. It can't be changed here.`,
 };
 
 const into = (w: Workflow, id: string) =>
@@ -142,7 +141,7 @@ function checked(spec: AgentSpec, after: Workflow): Edit {
   );
   if (twice)
     return {
-      reason: `That would connect ${nameOf(after, twice.source)} to ${nameOf(after, twice.target)} twice. Change it in the detailed flow.`,
+      reason: `That would connect ${nameOf(after, twice.source)} to ${nameOf(after, twice.target)} twice. It can't be changed here.`,
     };
   const known = new Set(validateWorkflow(spec).map(issueKey));
   const added = validateWorkflow({ ...spec, workflow: after }).find(
@@ -276,7 +275,7 @@ export function disablePhase(
       }),
   ];
   return {
-    confirm: `Turn off “${phase.title}”? ${changes.join(" ")} To get it back, restore an approved version on the agent page or add the steps again in the detailed flow.`,
+    confirm: `Turn off “${phase.title}”? ${changes.join(" ")} To get it back, restore an approved version on the agent page.`,
     steps: phase.steps.map((s) => s.id),
   };
 }
@@ -382,7 +381,7 @@ export function setFailure(
   const current = failureOf(spec.workflow, id);
   if (current.kind === "custom")
     return {
-      reason: `If it fails, it goes to ${nameOf(spec.workflow, current.edge.target)}. Change that in the detailed flow.`,
+      reason: `If it fails, it goes to ${nameOf(spec.workflow, current.edge.target)}. It can't be changed here.`,
     };
   if (current.kind === kind) return { workflow: spec.workflow };
   const [old] = failurePath(spec.workflow, id); // one plain path here (failureOf wasn't custom)
@@ -398,8 +397,8 @@ export function setFailure(
       return {
         reason:
           kind === "handoff"
-            ? "This flow has no hand-over step. Add one in the detailed flow."
-            : "This flow has no call ending. Add one in the detailed flow.",
+            ? "This flow has no hand-over step. It can't be added here."
+            : "This flow has no call ending. It can't be added here.",
       };
     if (outOf(w, id).some((e) => e.target === target))
       return { reason: `It already goes to ${nameOf(w, target)}.` };

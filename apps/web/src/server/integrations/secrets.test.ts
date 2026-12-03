@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   credentialsConfigured,
+  openOAuthTokenBundle,
   openSecret,
+  sealOAuthTokenBundle,
   sealSecret,
 } from "@/server/integrations/secrets";
 
@@ -43,5 +45,25 @@ describe("integration secrets", () => {
     vi.stubEnv("CREDENTIALS_KEY", Buffer.from("too short").toString("base64"));
     expect(credentialsConfigured()).toBe(false);
     expect(() => sealSecret("x", A)).toThrow(/CREDENTIALS_KEY/);
+  });
+
+  test("seals a versioned OAuth bundle with strict token validation", () => {
+    const bundle = {
+      accessToken: "access-token",
+      refreshToken: "refresh-token",
+      expiresAt: "2026-01-01T01:00:00.000Z",
+      scopes: ["scope:a", "scope:b"],
+    };
+    const sealed = sealOAuthTokenBundle(bundle, A);
+
+    expect(sealed).not.toContain("access-token");
+    expect(openOAuthTokenBundle(sealed, A)).toEqual({ version: 1, ...bundle });
+    expect(openOAuthTokenBundle(sealed, B)).toBeUndefined();
+    expect(
+      openOAuthTokenBundle(sealSecret("legacy-api-key", A), A),
+    ).toBeUndefined();
+    expect(() =>
+      sealOAuthTokenBundle({ ...bundle, accessToken: "" }, A),
+    ).toThrow(/access token/i);
   });
 });

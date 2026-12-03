@@ -12,7 +12,6 @@ import {
   SAMPLE_CREDITS,
   SAMPLE_KNOWLEDGE,
   SAMPLE_LEADS,
-  SAMPLE_NUMBERS,
   SAMPLE_PACKS,
   SAMPLE_SCRIPT,
   SAMPLE_VOICES,
@@ -41,8 +40,12 @@ describe("the sample data itself", () => {
   test("8 calls from today: 4 qualified, 4 no response, 5–150 s, 3–17 credits", () => {
     expect(SAMPLE_CALLS).toHaveLength(8);
     expect(SAMPLE_CALLS.every((c) => c.daysAgo === 0)).toBe(true);
-    expect(SAMPLE_CALLS.filter((c) => c.outcome === "Qualified")).toHaveLength(4);
-    expect(SAMPLE_CALLS.filter((c) => c.outcome === "No response")).toHaveLength(4);
+    expect(SAMPLE_CALLS.filter((c) => c.outcome === "Qualified")).toHaveLength(
+      4,
+    );
+    expect(
+      SAMPLE_CALLS.filter((c) => c.outcome === "No response"),
+    ).toHaveLength(4);
     for (const c of SAMPLE_CALLS) {
       expect(c.talkSeconds).toBeGreaterThanOrEqual(5);
       expect(c.talkSeconds).toBeLessThanOrEqual(150);
@@ -72,8 +75,6 @@ describe("the sample data itself", () => {
     expect(new Set(SAMPLE_VOICES.map((v) => v.code)).size).toBe(
       SAMPLE_VOICES.length,
     );
-    expect(SAMPLE_NUMBERS).toHaveLength(50);
-    expect(new Set(SAMPLE_NUMBERS.map((n) => n.number)).size).toBe(50);
     expect(SAMPLE_PACKS).toHaveLength(5);
     expect(SAMPLE_CREDITS.balance).toBe(2);
   });
@@ -170,7 +171,9 @@ describe("leadStats", () => {
     const stats = leadStats(SAMPLE_LEADS, SAMPLE_CALLS);
     expect(stats.total).toBe(8);
     expect(stats.qualified).toBe(callTotals(SAMPLE_CALLS).qualified);
-    expect(stats.hot).toBe(SAMPLE_LEADS.filter((l) => l.interest === "Hot").length);
+    expect(stats.hot).toBe(
+      SAMPLE_LEADS.filter((l) => l.interest === "Hot").length,
+    );
     expect(stats.pendingCallback).toBe(
       SAMPLE_LEADS.filter((l) => l.pendingCallback).length,
     );
@@ -187,8 +190,12 @@ describe("credits", () => {
   });
 
   test("talk time left depends on the tier's price per minute", () => {
-    expect(talkTimeLeft(12, "Standard")).toBe(12 / TIERS.Standard.creditsPerMinute);
-    expect(talkTimeLeft(12, "Premium")).toBeLessThan(talkTimeLeft(12, "Standard"));
+    expect(talkTimeLeft(12, "Standard")).toBe(
+      12 / TIERS.Standard.creditsPerMinute,
+    );
+    expect(talkTimeLeft(12, "Premium")).toBeLessThan(
+      talkTimeLeft(12, "Standard"),
+    );
     expect(talkTimeLeft(0, "Premium")).toBe(0);
   });
 

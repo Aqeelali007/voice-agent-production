@@ -16,8 +16,10 @@ import {
   duplicateAgent,
   getAgent,
   listAgents,
+  lockDraft,
   overview,
   saveDraftWorkflow,
+  writeDraft,
 } from "@/server/agents/agents";
 import { connectTools } from "@/server/agents/tools";
 import { saveVoice } from "@/server/agents/voice";
@@ -208,6 +210,51 @@ describe("agent versions", () => {
   });
 });
 
+// PGlite has one connection, so nothing here can wait for a lock. What lockDraft() reads after waiting needs a
+// real Postgres server to test.
+describe("locking the draft", () => {
+  test("returns the agent with its current draft, as earlier saves in the transaction left it", async () => {
+    const scope = await newScope("Owner");
+    const id = await createAgent(scope);
+    const spec = gasSpec();
+    await withOrg(scope.organizationId, async (tx) => {
+      const before = (await lockDraft(tx, id))!;
+      expect(before).toMatchObject({ agent: { id }, version: { spec: null } });
+      await writeDraft(tx, scope, before, spec);
+      expect((await lockDraft(tx, id))!.version).toMatchObject({
+        id: before.version.id,
+        spec,
+      });
+      // An approved version is followed by a new draft, which is then the one returned.
+      const approved = { ...before.version, state: "approved" as const };
+      await writeDraft(tx, scope, { ...before, version: approved }, spec);
+      const after = (await lockDraft(tx, id))!;
+      expect(after.version).toMatchObject({ number: 2, state: "draft" });
+      expect(after.agent.draftVersionId).toBe(after.version.id);
+    });
+  });
+
+  test("finds nothing for a deleted agent, another workspace's or an unknown one", async () => {
+    const scope = await newScope("Owner");
+    const id = await createAgent(scope);
+    const find = (as: OrgScope, agentId: string) =>
+      withOrg(as.organizationId, (tx) => lockDraft(tx, agentId));
+    expect(await find(scope, id)).toBeDefined();
+    expect(await find(await newScope("Other"), id)).toBeUndefined();
+    expect(await find(scope, crypto.randomUUID())).toBeUndefined();
+    await archiveAgent(scope, id);
+    expect(await find(scope, id)).toBeUndefined();
+  });
+
+  test("no transaction here raises the isolation level that lockDraft() needs", async () => {
+    const scope = await newScope("Owner");
+    const { rows } = await withOrg(scope.organizationId, (tx) =>
+      tx.execute("show transaction_isolation"),
+    );
+    expect(rows).toEqual([{ transaction_isolation: "read committed" }]);
+  });
+});
+
 describe("saving an edited flow", () => {
   async function designed(spec = gasSpec()) {
     const scope = await newScope("Owner");
@@ -309,39 +356,93 @@ describe("saving an edited flow", () => {
     expect(log).toMatchObject([{ targetId: id }]);
   });
 
-  test("speech delivery is saved with the voice; left at the defaults, it isn't written", async () => {
+  test("speech delivery (form of address, pronunciations) is saved; left at the defaults, it isn't written", async () => {
     const plain = gasSpec();
     delete plain.speech;
     const { scope, id } = await designed(plain);
-    const { languages, voice } = plain;
-    const save = (speech: unknown) =>
-      saveVoice(scope, id, { languages, voice, speech });
+    const save = (speech: unknown) => saveVoice(scope, id, { speech });
     const saved = async () => (await getAgent(scope, id))?.spec;
 
-    expect(await save(DEFAULT_SPEECH)).toEqual({ problems: 0 });
+    expect(await save({ pronunciations: [] })).toEqual({ problems: 0 });
     expect(await saved()).not.toHaveProperty("speech");
 
     const speech = {
-      backchannel: { enabled: true, min_speech_secs: 4, cooldown_secs: 12 },
-      match_caller_pace: false,
       honorific: "గారు",
       pronunciations: [{ word: "LPG", say_as: "ఎల్ పీ జీ" }],
     };
     expect(await save(speech)).toEqual({ problems: 0 });
-    expect((await saved())?.speech).toEqual(speech);
-    // Once an agent has speech settings, going back to the defaults is a change like any other.
-    expect(await save(DEFAULT_SPEECH)).toEqual({ problems: 0 });
+    expect((await saved())?.speech).toEqual({ ...DEFAULT_SPEECH, ...speech });
+    // Once an agent has speech settings, going back to the defaults is a change like any other; a left-out
+    // form of address is removed.
+    expect(await save({ pronunciations: [] })).toEqual({ problems: 0 });
     expect((await saved())?.speech).toEqual(DEFAULT_SPEECH);
 
     for (const bad of [
-      { ...speech, backchannel: { ...speech.backchannel, min_speech_secs: 1 } },
       { ...speech, pronunciations: [{ word: " ", say_as: "x" }] },
       { ...speech, tone: "warm" },
+      // Settings calls no longer use can't be set here.
+      { ...speech, match_caller_pace: false },
+      { ...speech, backchannel: DEFAULT_SPEECH.backchannel },
     ])
       expect(await save(bad)).toMatchObject({
         error: expect.stringMatching(/^Not saved: /),
       });
     expect((await saved())?.speech).toEqual(DEFAULT_SPEECH);
+  });
+
+  test("saving speech keeps the stored listening sounds and pace matching as they were", async () => {
+    const { scope, id } = await designed(); // listening sounds on, అండి, LPG
+    const stored = gasSpec().speech!;
+    expect(
+      await saveVoice(scope, id, {
+        speech: { pronunciations: [{ word: "KYC", say_as: "కే వై సీ" }] },
+      }),
+    ).toEqual({ problems: 0 });
+    expect((await getAgent(scope, id))?.spec?.speech).toEqual({
+      backchannel: stored.backchannel,
+      match_caller_pace: stored.match_caller_pace,
+      pronunciations: [{ word: "KYC", say_as: "కే వై సీ" }],
+    });
+  });
+
+  test("tabs with older copies only change what they changed: nobody's save is lost", async () => {
+    const { scope, id } = await designed();
+    const spec = gasSpec();
+    const languages = {
+      ...spec.languages,
+      auto_detect: !spec.languages.auto_detect,
+    };
+    const voice = { provider: "sarvam", voice_id: "shubh", speed: 1.2 };
+    const speech = { honorific: "జీ", pronunciations: [] };
+    const call_limit = { max_seconds: 600, warn_seconds: 60 };
+    const handoff = { ...DEFAULT_HANDOFF, fallback: "message" };
+
+    // Both opened the same agent; each saves only what it changed.
+    expect(await saveVoice(scope, id, { voice })).toEqual({ problems: 0 }); // Voice tab
+    expect(await saveVoice(scope, id, { call_limit, handoff })).toEqual({
+      problems: 0,
+    }); // Settings tab
+    expect(await saveVoice(scope, id, { languages })).toEqual({ problems: 0 }); // another Voice tab
+    expect(await saveVoice(scope, id, { speech })).toEqual({ problems: 0 }); // and another
+    expect(await saveVoice(scope, id, { call_limit: null })).toEqual({
+      problems: 0,
+    }); // another Settings tab
+
+    const saved = (await getAgent(scope, id))?.spec;
+    expect(saved).toMatchObject({ languages, voice, handoff });
+    expect(saved).not.toHaveProperty("call_limit");
+    expect(saved?.speech).toEqual({
+      ...spec.speech,
+      ...speech,
+    });
+    expect(saved?.workflow).toEqual(spec.workflow);
+    const log = await withOrg(scope.organizationId, (tx) =>
+      tx
+        .select()
+        .from(auditLogs)
+        .where(eq(auditLogs.action, "agent.voice_changed")),
+    );
+    expect(log).toHaveLength(5);
   });
 
   test("the call time limit and human handoff are saved into the draft and validated on the server", async () => {
@@ -490,15 +591,12 @@ describe("saving an edited flow", () => {
         .returning();
       return version!;
     });
-    const { languages, voice } = gasSpec();
     const call_limit = { max_seconds: 600, warn_seconds: 0 };
-    expect(
-      await saveVoice(scope, id, { languages, voice, call_limit }),
-    ).toEqual({ problems: 0 });
+    expect(await saveVoice(scope, id, { call_limit })).toEqual({ problems: 0 });
 
     const found = await getAgent(scope, id);
     expect(found?.agent.draftVersionId).not.toBe(approved.id);
-    expect(found?.spec?.call_limit).toEqual(call_limit);
+    expect(found?.spec).toEqual({ ...approved.spec, call_limit }); // the rest carried over
     const [kept] = await withOrg(scope.organizationId, (tx) =>
       tx.select().from(agentVersions).where(eq(agentVersions.id, approved.id)),
     );
@@ -507,7 +605,10 @@ describe("saving an edited flow", () => {
 
     const other = await newScope("Other");
     expect(
-      await saveVoice(other, id, { languages, voice, call_limit: null }),
+      await saveVoice(other, id, {
+        call_limit: null,
+        speech: { pronunciations: [] },
+      }),
     ).toEqual({
       error: "This agent doesn't exist.",
     });

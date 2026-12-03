@@ -5,10 +5,7 @@ import { z } from "zod";
 import { restoreVersionAction } from "@/app/(app)/agents/actions";
 import { ConfirmDialog } from "@/app/(app)/agents/[id]/_components/confirm-dialog";
 import { EmployeeTabs } from "@/app/(app)/agents/[id]/_components/employee-tabs";
-import {
-  MoreMenu,
-  TestCallDialog,
-} from "@/app/(app)/agents/[id]/_components/header-actions";
+import { EmployeeHeaderActions } from "@/app/(app)/agents/[id]/_components/header-actions";
 import { ButtonLink } from "@/components/button-link";
 import { StatusBadge } from "@/components/status-badge";
 import { Avatar } from "@/components/ui/avatar";
@@ -67,7 +64,7 @@ async function EmployeeHeader({
 
   return (
     <>
-      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-5 md:px-6 md:pt-6">
+      <header className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-3 px-4 pt-5 md:px-6 md:pt-6">
         <span className="relative shrink-0">
           <Avatar name={agent.name} letters={2} className="size-10 text-sm" />
           <span
@@ -79,27 +76,15 @@ async function EmployeeHeader({
           />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-2">
-            <h1
-              title={agent.name}
-              className="truncate text-lg leading-snug font-semibold"
-            >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h1 title={agent.name} className="truncate text-2xl">
               {agent.name}
             </h1>
             <StatusBadge status={agent.status} />
           </div>
-          <p className="truncate text-muted-foreground">{meta.join(" · ")}</p>
+          <p className="text-sm text-muted-foreground">{meta.join(" · ")}</p>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <ButtonLink href={`/calls?agent=${agent.id}`}>
-            View results
-          </ButtonLink>
-          <ButtonLink href={`/agents/${agent.id}/test`} variant="outline">
-            Rehearse
-          </ButtonLink>
-          <TestCallDialog agentId={agent.id} />
-          <MoreMenu agentId={agent.id} />
-        </div>
+        <EmployeeHeaderActions agentId={agent.id} />
       </header>
 
       {changes.length > 0 && inUse && (
@@ -146,16 +131,22 @@ function HeaderSkeleton() {
     <div
       role="status"
       aria-label="Loading employee"
-      className="flex flex-col gap-4 px-4 pt-5 md:px-6 md:pt-6"
+      className="flex min-w-0 flex-col gap-4 px-4 pt-5 md:px-6 md:pt-6"
     >
       <div className="flex items-center gap-3">
         <Skeleton className="size-10 rounded-md" />
-        <div className="grid gap-1.5">
-          <Skeleton className="h-5 w-48" />
-          <Skeleton className="h-4 w-72" />
+        <div className="grid min-w-0 flex-1 gap-1.5">
+          <Skeleton className="h-5 w-40 max-w-full sm:w-48" />
+          <Skeleton className="h-4 w-56 max-w-full sm:w-72" />
         </div>
       </div>
-      <Skeleton className="h-10 w-full" />
+      <div className="grid w-full grid-cols-2 gap-2 sm:flex">
+        <Skeleton className="h-8 w-full sm:w-24" />
+        <Skeleton className="h-8 w-full sm:w-24" />
+        <Skeleton className="h-8 w-full sm:w-24" />
+        <Skeleton className="h-8 w-8 justify-self-end sm:justify-self-auto" />
+      </div>
+      <Skeleton className="h-11 w-full" />
     </div>
   );
 }

@@ -30,6 +30,9 @@ vi.mock("@/db", async () => {
     create role app;
     grant usage on schema public to app;
     grant select, insert, update, delete on all tables in schema public to app;
+    grant execute on function route_phone_number(text) to app; -- owned by the migrating superuser, like production's DBA-owned one
+    grant execute on function due_managed_numbers(timestamptz) to app;
+    grant execute on function stale_managed_calls(timestamptz) to app;
     set role app;
   `);
   return { db };

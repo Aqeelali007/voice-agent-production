@@ -1,22 +1,33 @@
 """Context builder: the one place that assembles what the LLM sees, for the step the call is in.
 
 The system prompt is rebuilt before every LLM call from the agent spec, the business facts, the current
-step and what the caller has given so far; history is trimmed to a budget. Pipecat Flows only registers
-the step's functions and moves between steps (voice/flow.py); its own task messages aren't used.
+step and what the caller has given so far. To fit a budget, older history goes first, then whole business
+facts (the last first), then the latest turn is shortened; nothing else is cut. Pipecat Flows only
+registers the step's functions and moves between steps (voice/flow.py); its own task messages aren't used.
 """
 
 import json
 from collections.abc import Sequence
 from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+from itertools import accumulate
 from typing import Any
 
+from loguru import logger
+
+from voice.handoff import zone
 from voice.prompts import (
     AI_DISCLOSURE_RULE,
     ALTERNATIVES,
-    BARGED_IN_RULE,
+    APPROVAL_RULE,
     BUILT_IN_GUARDRAILS,
+    CALL_ENDING_STEP,
     CALLBACK_RULE,
     CLARITY_RULES,
+    DATE_RULE,
+    DEFAULT_LINES,
+    FACTS_LEFT_OUT,
+    FORWARD_RULE,
     HANDOFF_ASKED,
     HANDOFF_OPEN,
     HANDOFF_STEP_FALLBACK,
@@ -25,8 +36,9 @@ from voice.prompts import (
     HONORIFIC_RULE,
     LANGUAGE_NAMES,
     NO_FACTS,
+    NO_INVENTED_OUTCOME_RULE,
     OPENINGS_RULE,
-    PACE_HINTS,
+    PROMPT_RULES,
     RECOVERY_RULES,
     SPEAKING_STYLE,
     SPOKEN_EXAMPLES,
@@ -35,6 +47,13 @@ from voice.prompts import (
     STUCK_WAY_OUT,
     TEAM,
     TIME_WARNING_RULE,
+    TOOL_MISSING_RULE,
+    TOOL_OUTCOME_RULE,
+    TOOL_PENDING_RULE,
+    TOOL_READ_RULE,
+    TOOLS_RULE,
+    TRANSFER_FAILED,
+    TRANSFER_FAILED_RULE,
     UNCLEAR_MARK,
 )
 from voice.spec import AgentSpec, WorkflowEdge, WorkflowNode
@@ -48,6 +67,72 @@ COLLECTS = {"customer_identification", "information_collection"}
 USES_TOOL = {"tool_execution", "api_request"}
 NOT_IN_NOTE = str.maketrans("", "", '“”"[]')  # dropped from the caller's words in a clarity note
 TRUNCATION_MARKER = "[truncated]"
+TRUNCATED_ARGUMENTS = json.dumps({"truncated": TRUNCATION_MARKER})  # still a JSON object
+
+
+READ_ACTIONS = {"check_availability", "find_free_slots", "list_events"}
+
+
+def is_read(tool) -> bool:
+    """A tool that only looks things up, never books or changes anything: the spec marks it safe_read; the
+    action list is the fallback for specs without that metadata."""
+    return tool.idempotency_mode == "safe_read" or tool.action_id in READ_ACTIONS
+
+
+RUNTIME_FIELDS = {"caller_confirmed", "proposal_id"}  # trusted code only (voice/flow.py)
+NOT_ASKED = RUNTIME_FIELDS | {"timeZone", "calendarId"}  # required, but not said by the caller
+
+
+def _near(spec: AgentSpec, integration_id) -> tuple[list[WorkflowNode], set[str]]:
+    """The steps running a tool of this integration, and those plus the steps an edge joins to them."""
+    users = [
+        n
+        for n in spec.workflow.nodes
+        if n.type in USES_TOOL and n.tool and (t := spec.tool(n.tool)) and t.integration_id == integration_id
+    ]
+    ids = {n.id for n in users}
+    near = ids | {e.target for e in spec.workflow.edges if e.source in ids}
+    return users, near | {e.source for e in spec.workflow.edges if e.target in ids}
+
+
+def assigned_tools(spec: AgentSpec, node: WorkflowNode | None = None) -> list:
+    """Tools the owner assigned that no workflow step runs (a step keeps its own tool function): connected
+    to an integration. With `node`, only those that belong at that step: a step running a tool of the same
+    integration (same integration_id: one connection per provider), or one connected to such a step by an
+    edge. If no step uses that integration the tool would be unusable, so it stays offered everywhere."""
+    stepped = {n.tool for n in spec.workflow.nodes if n.type in USES_TOOL and n.tool}
+    loose = [t for t in spec.tools if t.integration_id and t.id not in stepped]
+    if node is None:
+        return loose
+    scoped = []
+    for tool in loose:
+        users, near = _near(spec, tool.integration_id)
+        if not users or node.id in near:
+            scoped.append(tool)
+    return scoped
+
+
+def jump_name(step: WorkflowNode) -> str:
+    return f"go_to_{step.id}"[:64]
+
+
+def jump_steps(spec: AgentSpec, node: WorkflowNode) -> list[tuple[WorkflowNode, Any]]:
+    """The write steps (an integration action that changes something) this step may jump straight to once
+    the caller approved: those of an integration this step is in or next to. Never from a tool step."""
+    if node.type in USES_TOOL | {"call_start", "call_ending", "human_handoff"}:
+        return []
+    found = []
+    for step in spec.workflow.nodes:
+        tool = spec.tool(step.tool) if step.type in USES_TOOL and step.tool else None
+        if tool and tool.integration_id and not is_read(tool):
+            if node.id in _near(spec, tool.integration_id)[1]:
+                found.append((step, tool))
+    return found
+
+
+def _needs(tool) -> str:
+    required = tool.input_schema.model_dump().get("required", [])
+    return ", ".join(r for r in required if r not in NOT_ASKED) or "everything it needs"
 
 
 def build_system_prompt(
@@ -58,60 +143,109 @@ def build_system_prompt(
     language: str,
     chosen: bool = False,
     openings: Sequence[str] = (),
-    barged_in: bool = False,
-    pace: str | None = None,
     heard: Sequence[tuple[str, bool]] = (),
     clarity: str | None = None,
     unclear_turns: int = 0,
     handoff: str = "off",
     time_left: int | None = None,
+    transfer_failed: bool = False,
+    tool_outcome: bool = False,
+    tool_read: bool = False,
+    tool_pending: str | None = None,
+    limit: int | None = None,
+    now: datetime | None = None,
 ) -> str:
-    """`openings`, `barged_in` and `pace` are about the reply to come (voice/speech.py): how the agent's
-    last replies began, whether the caller's turn interrupted the agent, and the caller's pace. `clarity`
+    """`openings` is about the reply to come: how the agent's last replies began. `clarity`
     ("partial", "repeat" or "stuck") notes a turn the speech-to-text was unsure of: `heard` is its words,
     each with whether it was unclear, `unclear_turns` how many turns in a row were hardly heard. `handoff`
     is whether a person can be offered now (voice/handoff.py, Status); `time_left`, seconds before the
-    call's time limit, asks this reply to warn the caller."""
-    # Fixed order: rules, AI disclosure, role, how you talk, facts, handover, a person, this step, what's
-    # collected, this reply.
+    call's time limit, asks this reply to warn the caller; `tool_outcome`, to tell the caller what an action
+    just did; `transfer_failed`, to tell the caller a transfer
+    didn't go through (a phone call back from one, voice/flow.py resumed_node). To keep the prompt within
+    `limit` characters, whole facts are left out, the last first; everything else is always there in full."""
+    # Fixed order: rules, AI disclosure, role (or the saved prompt), how you talk, facts, handover, a person,
+    # this step, what's collected, this reply.
     agent, person = spec.agent, spec.personality
-    role = [
-        f"You are the phone agent for {agent.name}. {agent.description}",
-        f"Your purpose: {agent.purpose}",
-        *([f"Your goals: {'; '.join(spec.objectives)}."] if spec.objectives else []),
-        f"Personality: {person.tone}; {person.style}; {person.formality} formality.",
-    ]
+    if spec.prompt:
+        role = f"## Your role and instructions\n<instructions>\n{spec.prompt}\n</instructions>"
+    else:
+        lines = [
+            f"You are the phone agent for {agent.name}. {agent.description}",
+            f"Your purpose: {agent.purpose}",
+            *([f"Your goals: {'; '.join(spec.objectives)}."] if spec.objectives else []),
+            f"Personality: {person.tone}; {person.style}; {person.formality} formality.",
+        ]
+        role = "## Your role\n" + "\n".join(lines)
     talk = [line.format(language=LANGUAGE_NAMES[language]) for line in SPEAKING_STYLE]
     talk += SPOKEN_EXAMPLES.get(language, [])
     if honorific := spec.effective_speech.honorific:
         talk.append(HONORIFIC_RULE.format(honorific=f"“{honorific}”"))
     if terms := english_terms_rule(spec, language, LANGUAGE_NAMES[language]):
         talk.append(terms)
-    sections = [
-        "## Rules\n" + _bullets([*BUILT_IN_GUARDRAILS, *spec.guardrails]),
+    rules = [*BUILT_IN_GUARDRAILS, *(PROMPT_RULES if spec.prompt else []), *spec.guardrails]
+    before_facts = [
+        "## Rules\n" + _bullets(rules),
         "## AI disclosure\n" + AI_DISCLOSURE_RULE,
-        "## Your role\n" + "\n".join(role),
+        role,
         "## How you talk\n" + _bullets([*talk, *RECOVERY_RULES, *language_rules(spec, language, chosen)]),
-        "## Business facts\n" + _facts(facts, searchable=bool(spec.knowledge_sources)),
+        "## Business facts\n",
     ]
+    sections = []
     if spec.escalation_rules:
         sections.append("## When to hand over\n" + _bullets(_rule(r, handoff) for r in spec.escalation_rules))
     sections.append("## A person\n" + _bullets(handoff_rules(spec, handoff)))
-    sections.append("## Now\n" + step_task(spec, node, handoff))
+    if tools := assigned_tools(spec, node):
+        sections.append("## Your tools\n" + TOOLS_RULE + "\n" + _bullets(_tool_line(t) for t in tools))
+    sections.append("## Date and time\n" + _date_line(spec, now))
+    sections.append("## Now\n" + step_task(spec, node, handoff, language))
     if collected:
         sections.append(
             "## The caller has given\n" + _bullets(f"{name}: {value}" for name, value in collected.items())
         )
     reply = [
         *([OPENINGS_RULE.format(openings=", ".join(f"“{o}”" for o in openings))] if openings else []),
-        *([BARGED_IN_RULE] if barged_in else []),
-        *([PACE_HINTS[pace]] if pace else []),
         *([_clarity_note(spec, node, heard, clarity, unclear_turns, handoff)] if clarity else []),
         *([TIME_WARNING_RULE.format(left=_duration(time_left))] if time_left else []),
+        *([TOOL_READ_RULE if tool_read else TOOL_OUTCOME_RULE] if tool_outcome else []),
+        *([_pending_rule(spec, tool_pending)] if tool_pending else []),
+        *([TRANSFER_FAILED_RULE.format(line=transfer_failed_line(spec))] if transfer_failed else []),
     ]
     if reply:
         sections.append("## This reply\n" + _bullets(reply))
-    return "\n\n".join(sections)
+    before, after = "\n\n".join(before_facts), "\n\n" + "\n\n".join(sections)
+    facts_limit = None if limit is None else limit - len(before) - len(after)
+    return before + _facts(facts, bool(spec.knowledge_sources), facts_limit) + after
+
+
+def _date_line(spec: AgentSpec, now: datetime | None) -> str:
+    """Today's date and time in the business time zone (the handoff's, else India's), in every prompt."""
+    name = spec.handoff.timezone if spec.handoff else "Asia/Kolkata"
+    local = (now or datetime.now(UTC)).astimezone(zone(name) or zone("Asia/Kolkata"))
+    offset = f"{local:%z}"[:3] + ":" + f"{local:%z}"[3:]
+
+    def day(days: int) -> str:
+        return (local + timedelta(days=days)).strftime("%A, %Y-%m-%d")
+
+    return DATE_RULE.format(
+        today=day(0),
+        tomorrow=day(1),
+        after=day(2),
+        clock=local.strftime("%H:%M"),
+        offset=offset,
+        example=f"{local:%Y-%m-%d}T16:30:00{offset}",
+        zone=name,
+    )
+
+
+def _pending_rule(spec: AgentSpec, tool_id: str) -> str:
+    if not spec.tool(tool_id):
+        return TOOL_MISSING_RULE
+    return TOOL_PENDING_RULE.format(function=f"run_{tool_id}"[:64])
+
+
+def _tool_line(tool) -> str:
+    when = f" When to use: {tool.trigger_guidance}" if tool.trigger_guidance else ""
+    return f"run_{tool.id}"[:64] + f": {tool.description}{when}"
 
 
 def _clarity_note(spec, node, heard, clarity: str, unclear_turns: int, handoff: str) -> str:
@@ -147,6 +281,11 @@ def _team(spec: AgentSpec) -> str:
 def alternative(spec: AgentSpec) -> str:
     """What the caller is offered when no one can take the call: the handoff's fallback, if one is set."""
     return ALTERNATIVES[spec.handoff.fallback] if spec.handoff else ""
+
+
+def transfer_failed_line(spec: AgentSpec) -> str:
+    """What the agent does when a transfer didn't go through: say so, and offer the handoff's fallback."""
+    return TRANSFER_FAILED.format(then=alternative(spec))
 
 
 def handoff_rules(spec: AgentSpec, status: str) -> list[str]:
@@ -204,7 +343,7 @@ def language_rules(spec: AgentSpec, current: str, chosen: bool = False) -> list[
     return rules
 
 
-def step_task(spec: AgentSpec, node: WorkflowNode, handoff: str = "off") -> str:
+def step_task(spec: AgentSpec, node: WorkflowNode, handoff: str = "off", language: str = "en-IN") -> str:
     """What to do in this step, in the words the spec gives, and how to leave it."""
     lines = [f"You're at the step “{node.name}”."]
     lines += [text for text in (node.purpose, node.instructions) if text]
@@ -213,6 +352,10 @@ def step_task(spec: AgentSpec, node: WorkflowNode, handoff: str = "off") -> str:
             lines.append(HANDOFF_STEP_OPEN.format(team=_team(spec)))
         else:
             lines.append(HANDOFF_STEP_FALLBACK.format(then=alternative(spec)))
+        return "\n".join(lines)
+    if node.type == "call_ending":  # the closing is the agent's own, in the call's language (voice/flow.py)
+        line = node.say or DEFAULT_LINES["call_ending"][language]
+        lines.append(CALL_ENDING_STEP.format(language=LANGUAGE_NAMES[language], line=line))
         return "\n".join(lines)
     if node.say:
         lines.append(f"Say this, in your own words: {node.say}")
@@ -239,14 +382,29 @@ def step_task(spec: AgentSpec, node: WorkflowNode, handoff: str = "off") -> str:
         )
     if node.type not in BRANCHING | COLLECTS | USES_TOOL:
         lines.append("When this step is done, call the function that fits.")
+    if node.type not in USES_TOOL:  # a tool step is held to its tool by TOOL_PENDING_RULE instead
+        if jumps := jump_steps(spec, node):
+            lines += [
+                APPROVAL_RULE.format(step=step.name, fields=_needs(tool), function=jump_name(step))
+                for step, tool in jumps
+            ]
+        elif spec.edges_from(node.id):
+            lines.append(FORWARD_RULE)
+        lines.append(NO_INVENTED_OUTCOME_RULE)
     return "\n".join(lines)
 
 
-def _facts(facts: list[Fact], searchable: bool) -> str:
-    text = _bullets(f"{f['subject']}: {f['value']}" for f in facts) if facts else NO_FACTS
-    if searchable:
-        text += "\nFor anything else about the business, call search_knowledge (write the query in English)."
-    return text
+def _facts(facts: list[Fact], searchable: bool, limit: int | None) -> str:
+    lines = [_bullets([f"{f['subject']}: {f['value']}"]) for f in facts]
+    search = "For anything else about the business, call search_knowledge (write the query in English)."
+    end = [search] if searchable else []
+    text = "\n".join([*(lines or [NO_FACTS]), *end])
+    if limit is None or not lines or len(text) <= limit:
+        return text
+    end = [FACTS_LEFT_OUT[searchable], *end]
+    room = limit - len("\n".join(end))
+    kept = sum(used <= room for used in accumulate(len(line) + 1 for line in lines))
+    return "\n".join([*lines[:kept], *end])
 
 
 def _bullets(lines) -> str:
@@ -274,169 +432,79 @@ def _as_sent(message: Message) -> Message:
     return {key: value for key, value in sent.items() if key != "spoken"}
 
 
-def _truncate_content(content: Any, limit: int, *, tool_result: bool) -> Any:
-    if content is None:
-        return None
-    text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
-    if len(text) <= limit:
-        return content
-    if tool_result:
-        try:
-            json.loads(text)
-        except (TypeError, ValueError):
-            pass
-        else:
-            marker = json.dumps(
-                {"truncated": TRUNCATION_MARKER},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-            if len(marker) <= limit:
-                return marker
-            return json.dumps(TRUNCATION_MARKER, ensure_ascii=False)[:limit]
-    if limit <= len(TRUNCATION_MARKER):
-        return TRUNCATION_MARKER[:limit]
-    return text[: limit - len(TRUNCATION_MARKER)] + TRUNCATION_MARKER
-
-
-def _current_node_section(prompt: str) -> str | None:
-    start = prompt.find("## Now")
-    if start < 0:
-        return None
-    end = prompt.find("\n\n## ", start + len("## Now"))
-    return prompt[start:] if end < 0 else prompt[start:end]
-
-
-def _truncate_system(content: str, limit: int) -> str:
-    if len(content) <= limit:
-        return content
-    current = _current_node_section(content)
-    if current:
-        required = f"{current}\n\n{TRUNCATION_MARKER}"
-        if len(required) <= limit:
-            return required
-    return str(_truncate_content(content if not current else current, limit, tool_result=False))
-
-
 def _truncate_message(message: Message, limit: int) -> Message:
-    """Shrink one message without producing invalid tool/function envelopes."""
+    """`message` cut to `limit` characters, or as close as it gets: call ids and names always stay, so calls
+    keep their results, and so does text no longer than the marker."""
     result = deepcopy(message)
     if _size(result) <= limit:
         return result
 
     for key in ("tool_calls", "function_call"):
-        calls = result.get(key)
-        if not calls:
-            continue
-        call_list = calls if isinstance(calls, list) else [calls]
-        for call in call_list:
-            function = call.get("function") if isinstance(call, dict) else None
-            function = function or (call if isinstance(call, dict) and "arguments" in call else None)
-            if function is not None and "arguments" in function:
-                function["arguments"] = json.dumps(TRUNCATION_MARKER)
-        if isinstance(calls, list):
-            result[key] = calls
-        else:
-            result[key] = call_list[0]
+        calls = result.get(key) or []
+        for call in calls if isinstance(calls, list) else [calls]:
+            function = call.get("function", call)
+            arguments = json.dumps(function.get("arguments"))
+            if len(arguments) > len(json.dumps(TRUNCATED_ARGUMENTS)):  # as _size counts them
+                function["arguments"] = TRUNCATED_ARGUMENTS
 
-    content_limit = max(0, limit - (_size(result) - len(result.get("content") or "")))
-    if message["role"] == "system":
-        result["content"] = _truncate_system(result.get("content") or "", content_limit)
-    else:
-        result["content"] = _truncate_content(
-            result.get("content"),
-            content_limit,
-            tool_result=message["role"] in ("tool", "function"),
-        )
-    if _size(result) <= limit:
-        return result
-
-    # The fixed tool id/name envelope can itself consume the target. Keep its structure and make the
-    # truncation failure explicit rather than returning an over-budget payload.
-    raise ValueError(f"context message cannot fit within its {limit}-character budget")
-
-
-def _minimum_message(message: Message) -> Message:
-    """The smallest explicit representation of a message that keeps its envelope usable."""
-    result = deepcopy(message)
-    for key in ("tool_calls", "function_call"):
-        calls = result.get(key)
-        if not calls:
-            continue
-        call_list = calls if isinstance(calls, list) else [calls]
-        for call in call_list:
-            function = call.get("function") if isinstance(call, dict) else None
-            function = function or (call if isinstance(call, dict) and "arguments" in call else None)
-            if function is not None and "arguments" in function:
-                function["arguments"] = json.dumps(TRUNCATION_MARKER)
-
-    if message["role"] == "system" and (current := _current_node_section(message["content"])):
-        result["content"] = f"{current}\n\n{TRUNCATION_MARKER}"
-    elif message["role"] in ("tool", "function"):
-        result["content"] = json.dumps(TRUNCATION_MARKER)
-    elif result.get("content") is not None:
-        result["content"] = TRUNCATION_MARKER
+    content = result.get("content") or ""
+    room = limit - (_size(result) - len(content))
+    if isinstance(content, str) and len(content) > max(room, len(TRUNCATION_MARKER)):
+        result["content"] = content[: max(room - len(TRUNCATION_MARKER), 0)] + TRUNCATION_MARKER
     return result
 
 
-def _fit_required(messages: list[Message], budget: int) -> list[Message]:
-    if sum(_size(message) for message in messages) <= budget:
-        return messages
-
-    fitted: list[Message] = []
-    # Give the system prompt (especially "## Now") and latest user a minimum viable share first. The
-    # remaining post-user messages divide the tail evenly, then any spare room is distributed in order.
-    minimum_messages = [_minimum_message(message) for message in messages]
-    minimum_sizes = [_size(message) for message in minimum_messages]
-
-    count = len(messages)
-    if sum(minimum_sizes) > budget:
-        # Very small budgets cannot carry every full required section. Truncate every required message
-        # rather than dropping one and risking an orphan tool/function result.
-        minimum_sizes = [min(size, max(0, budget // count)) for size in minimum_sizes]
-
-    extra = max(0, budget - sum(minimum_sizes))
-    for index, (message, minimum) in enumerate(zip(messages, minimum_sizes, strict=True)):
-        slots_left = count - index
-        share = extra // slots_left if slots_left else 0
-        target = min(_size(message), minimum + share)
-        try:
-            fitted_message = _truncate_message(message, target)
-        except ValueError:
-            fitted_message = minimum_messages[index]
-        fitted.append(fitted_message)
-        extra -= _size(fitted_message) - minimum
-
-    overflow = sum(_size(message) for message in fitted) - budget
-    for index in range(len(fitted) - 1, -1, -1):
-        if overflow <= 0:
-            break
-        target = max(0, _size(fitted[index]) - overflow)
-        fitted[index] = _truncate_message(fitted[index], target)
-        overflow = sum(_size(message) for message in fitted) - budget
-    if overflow > 0:
-        raise ValueError(f"context cannot fit within the {budget}-character budget")
+def _truncate_turn(messages: list[Message], room: int) -> list[Message]:
+    """The latest turn in `room` characters, or as close as it gets. Every message stays."""
+    fitted = [_truncate_message(message, 0) for message in messages]
+    spare = room - sum(map(_size, fitted))
+    # Smallest first, each with an equal share of what's left: only the large ones are cut.
+    smallest_first = sorted(range(len(messages)), key=lambda i: _size(messages[i]))
+    for done, index in enumerate(smallest_first):
+        least = _size(fitted[index])
+        share = max(spare, 0) // (len(messages) - done)
+        fitted[index] = _truncate_message(messages[index], least + share)
+        spare -= _size(fitted[index]) - least
     return fitted
+
+
+def _sent_history(history: list[Message]) -> tuple[list[Message], list[int]]:
+    """The history as the LLM gets it, and where its user turns start."""
+    messages = [_as_sent(m) for m in history if m.get("role") not in ("system", "developer")]
+    return messages, [i for i, m in enumerate(messages) if m["role"] == "user"]
+
+
+def latest_turn_size(history: list[Message]) -> int:
+    """The characters of the latest user turn and anything after it, before any is cut (build_context)."""
+    messages, user_turns = _sent_history(history)
+    return sum(map(_size, messages[user_turns[-1] :])) if user_turns else 0
 
 
 def build_context(system_prompt: str, history: list[Message], budget: int) -> list[Message]:
     """The system prompt plus as much recent history as fits in `budget` characters.
 
     System and developer messages in the history (Flows' own) are dropped: the system prompt says it all.
-    The latest user turn (and anything after it) is required. If that required tail is too large, messages
-    are explicitly truncated. Older turns are dropped oldest first, and kept history always starts at a
-    user turn so a tool result is never separated from its tool call.
+    The system prompt is never cut (build_system_prompt's `limit` leaves out facts). The latest user turn
+    (and anything after it) is required; if it doesn't fit, its messages are shortened. It always gets a
+    sixteenth of the budget, so the agent can still follow the caller when the system prompt takes it all:
+    the context then goes over the budget, with a warning. Older turns are dropped oldest first, and kept
+    history always starts at a user turn so a tool result is never separated from its tool call.
     """
     if budget < 0:
         raise ValueError("context budget must be non-negative")
     system = {"role": "system", "content": system_prompt}
-    messages = [_as_sent(m) for m in history if m.get("role") not in ("system", "developer")]
-
-    user_turns = [i for i, m in enumerate(messages) if m["role"] == "user"]
+    messages, user_turns = _sent_history(history)
     latest_user = user_turns[-1] if user_turns else len(messages)
     required = [system, *messages[latest_user:]]
     if sum(_size(message) for message in required) > budget:
-        return _fit_required(required, budget)
+        room = max(budget - len(system_prompt), budget // 16)
+        fitted = [system, *_truncate_turn(messages[latest_user:], room)]
+        if (total := sum(map(_size, fitted))) > budget:  # sizes only: no caller's words, no prompt text
+            logger.warning(
+                f"The context is {total} characters, over its {budget} budget: "
+                f"the system prompt takes {len(system_prompt)}."
+            )
+        return fitted
 
     # Add complete older user turns from newest to oldest. A segment may contain a tool call and its
     # result, but is never split between them.

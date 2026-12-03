@@ -1,7 +1,7 @@
 import type { NODE_TYPE_LABELS } from "@/lib/flow/ops";
 
 // What happens on a call, as the voice runtime reports it (services/voice/voice/flow.py): live to the test
-// console, and in scenario test results.
+// console.
 
 export type CallEvent =
   | { type: "heard" | "said"; text: string }
@@ -20,6 +20,7 @@ export type CallEvent =
       ok: boolean;
       result?: string;
       error?: string;
+      execution?: string; // integration_executions id
       ms: number;
     }
   | {
@@ -35,7 +36,8 @@ export type CallEvent =
       source?: "selected" | "detected";
     }
   | { type: "language_error"; language: string; error: string }
-  | { type: "backchannel"; text: string; language: string } // a listening sound while the caller spoke
+  | { type: "llm_error"; error: string } // the model failed or said nothing; the agent said so
+  | { type: "backchannel"; text: string; language: string } // a listening sound; only older calls have them
   | { type: "clarification"; kind: "partial" | "repeat" } // the agent asked the caller to repeat (part of) it
   | { type: "not_understood"; turns: number } // the agent couldn't make out the caller after this many tries
   | {

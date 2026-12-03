@@ -144,7 +144,7 @@ describe("phases of a call flow", () => {
 });
 
 describe("simple edits on the shared workflow", () => {
-  test("renaming and rewording a step is the detailed editor's own operation", () => {
+  test("renaming and rewording a step shows in its phase", () => {
     const spec = gas();
     spec.workflow = updateNode(spec.workflow, "greet", {
       name: "Hello",
@@ -157,7 +157,7 @@ describe("simple edits on the shared workflow", () => {
     expect(codes(spec)).toEqual([]);
   });
 
-  test("a step moves along a plain line and the detailed flow shows the new order", () => {
+  test("a step moves along a plain line and the workflow takes the new order", () => {
     const spec = minimal();
     spec.workflow = {
       nodes: [
@@ -319,7 +319,7 @@ describe("simple edits on the shared workflow", () => {
     expect(codes(spec)).toEqual([]);
     expect(disablePhase(spec, "answer", true)).toEqual({
       reason:
-        "That would connect “Ask” to “Goodbye” twice. Change it in the detailed flow.",
+        "That would connect “Ask” to “Goodbye” twice. It can't be changed here.",
     });
   });
 
@@ -409,7 +409,7 @@ describe("simple edits on the shared workflow", () => {
       reason: "It already goes to “Close the call”.",
     });
     expect(setFailure(spec, "confirm", "end", true)).toMatchObject({
-      reason: expect.stringContaining("Change that in the detailed flow"),
+      reason: expect.stringContaining("It can't be changed here"),
     });
     expect(setFailure(minimal(), "answer", "handoff")).toMatchObject({
       reason: expect.stringContaining("no hand-over step"),
@@ -423,7 +423,7 @@ describe("simple edits on the shared workflow", () => {
       edge: { id: "x_details", target: "person" },
     });
     expect(setFailure(spec, "details", "end", true)).toMatchObject({
-      reason: expect.stringContaining("Change that in the detailed flow"),
+      reason: expect.stringContaining("It can't be changed here"),
     });
 
     spec.workflow.edges = spec.workflow.edges.map((e) =>
@@ -447,7 +447,7 @@ describe("simple edits on the shared workflow", () => {
     expect(codes(changed)).toEqual(["greeting_without_say"]);
   });
 
-  test("a change in the detailed editor shows in the simple view", () => {
+  test("a change made elsewhere to the workflow (e.g. by the AI builder) shows in the phases", () => {
     const spec = gas();
     spec.workflow = connect(
       spec.workflow,

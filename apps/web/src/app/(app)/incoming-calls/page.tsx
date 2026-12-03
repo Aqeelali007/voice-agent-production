@@ -8,6 +8,7 @@ import {
 import type { Metadata } from "next";
 import { Suspense } from "react";
 
+import { ButtonLink } from "@/components/button-link";
 import { EmptyState } from "@/components/empty-state";
 import { NotConnectedButton } from "@/components/not-connected";
 import { PageBody, PageHeader } from "@/components/page";
@@ -35,10 +36,8 @@ import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Incoming calls" };
 
-// Setup steps that need telephony explain that instead of linking anywhere.
+// Getting a number links to Phone numbers; the other setup steps that need telephony explain that instead.
 const NOT_CONNECTED: Record<string, string> = {
-  number:
-    "Buying a phone number needs telephony, which isn't connected to your workspace yet.",
   hours:
     "Opening hours apply to a phone number, and phone numbers aren't connected yet.",
 };
@@ -93,6 +92,11 @@ export default function IncomingCallsPage() {
                           {step.done ? ", done" : ", to do"}
                         </span>
                       </span>
+                      {!step.done && step.id === "number" && (
+                        <ButtonLink href="/numbers" variant="outline" size="sm">
+                          Set up
+                        </ButtonLink>
+                      )}
                       {!step.done && NOT_CONNECTED[step.id] && (
                         <NotConnectedButton
                           size="sm"
@@ -190,7 +194,9 @@ export default function IncomingCallsPage() {
                                 {c.outcome}
                               </Badge>
                             </TableCell>
-                            <TableCell>{formatSeconds(c.talkSeconds)}</TableCell>
+                            <TableCell>
+                              {formatSeconds(c.talkSeconds)}
+                            </TableCell>
                             <TableCell className="text-right text-muted-foreground">
                               {when(c.daysAgo, c.time)}
                             </TableCell>

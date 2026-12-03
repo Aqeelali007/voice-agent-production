@@ -1,6 +1,11 @@
 "use client";
 
-import { Columns3Icon, DownloadIcon, SearchIcon, SearchXIcon } from "lucide-react";
+import {
+  Columns3Icon,
+  DownloadIcon,
+  SearchIcon,
+  SearchXIcon,
+} from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useId, useMemo, useState } from "react";
 
@@ -84,25 +89,78 @@ const KINDS = [
   { value: "test", label: "Test calls" },
 ] as const;
 
-const SORTS = {
-  newest: { label: "Newest first", by: (a: CallRow, b: CallRow) => b.startedAt - a.startedAt },
-  oldest: { label: "Oldest first", by: (a: CallRow, b: CallRow) => a.startedAt - b.startedAt },
-  longest: { label: "Longest first", by: (a: CallRow, b: CallRow) => (b.seconds ?? -1) - (a.seconds ?? -1) },
-  shortest: { label: "Shortest first", by: (a: CallRow, b: CallRow) => (a.seconds ?? Infinity) - (b.seconds ?? Infinity) },
+export const SORTS = {
+  newest: {
+    label: "Newest first",
+    by: (a: CallRow, b: CallRow) => b.startedAt - a.startedAt,
+  },
+  oldest: {
+    label: "Oldest first",
+    by: (a: CallRow, b: CallRow) => a.startedAt - b.startedAt,
+  },
+  longest: {
+    label: "Longest first",
+    by: (a: CallRow, b: CallRow) => (b.seconds ?? -1) - (a.seconds ?? -1),
+  },
+  shortest: {
+    label: "Shortest first",
+    by: (a: CallRow, b: CallRow) =>
+      (a.seconds ?? Infinity) - (b.seconds ?? Infinity),
+  },
 };
 type Sort = keyof typeof SORTS;
+type Kind = (typeof KINDS)[number]["value"];
+
+export function selectCallRows(
+  rows: CallRow[],
+  {
+    query,
+    kind,
+    sort,
+  }: {
+    query: string;
+    kind: Kind;
+    sort: Sort;
+  },
+) {
+  const term = query.trim().toLowerCase();
+  return rows
+    .filter((row) => kind === "all" || row.phone === (kind === "phone"))
+    .filter(
+      (row) =>
+        !term ||
+        [row.agent, row.user ?? "", row.result, row.language, row.kind].some(
+          (value) => value.toLowerCase().includes(term),
+        ),
+    )
+    .sort(SORTS[sort].by);
+}
+
+export function visibleCallColumns(hidden: Set<ColumnKey>) {
+  return COLUMNS.filter((column) => !hidden.has(column.key));
+}
+
+export function buildCallUrl(
+  pathname: string,
+  current: URLSearchParams,
+  id: string | null,
+) {
+  const next = new URLSearchParams(current);
+  if (id) next.set("call", id);
+  else next.delete("call");
+  const query = next.toString();
+  return query ? `${pathname}?${query}` : pathname;
+}
 
 export function CallsView({
   rows,
   filters,
   notes,
-  initialOpen,
   detail,
 }: {
   rows: CallRow[];
   filters: React.ReactNode; // the server's filter form
   notes: React.ReactNode;
-  initialOpen: string | null;
   detail: { id: string; node: React.ReactNode } | null;
 }) {
   const router = useRouter();
@@ -111,32 +169,27 @@ export function CallsView({
   const searchId = useId();
   const sortId = useId();
   const [query, setQuery] = useState("");
-  const [kind, setKind] = useState<(typeof KINDS)[number]["value"]>("all");
+  const [kind, setKind] = useState<Kind>("all");
   const [sort, setSort] = useState<Sort>("newest");
   const [hidden, setHidden] = useState<Set<ColumnKey>>(new Set(["version"]));
-  const [openId, setOpenId] = useState(initialOpen);
+  const callInUrl = searchParams.get("call");
+  const openId =
+    callInUrl &&
+    (detail?.id === callInUrl || rows.some((row) => row.id === callInUrl))
+      ? callInUrl
+      : null;
 
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return rows
-      .filter((r) => kind === "all" || r.phone === (kind === "phone"))
-      .filter(
-        (r) =>
-          !q ||
-          [r.agent, r.user ?? "", r.result, r.language, r.kind].some((s) =>
-            s.toLowerCase().includes(q),
-          ),
-      )
-      .sort(SORTS[sort].by);
-  }, [rows, query, kind, sort]);
-  const columns = COLUMNS.filter((c) => !hidden.has(c.key));
+  const shown = useMemo(
+    () => selectCallRows(rows, { query, kind, sort }),
+    [rows, query, kind, sort],
+  );
+  const columns = visibleCallColumns(hidden);
 
   function open(id: string | null) {
-    setOpenId(id);
-    const next = new URLSearchParams(searchParams);
-    if (id) next.set("call", id);
-    else next.delete("call");
-    router.replace(`${pathname}?${next}`, { scroll: false });
+    router.replace(
+      buildCallUrl(pathname, new URLSearchParams(searchParams), id),
+      { scroll: false },
+    );
   }
 
   function exportCsv() {
@@ -162,50 +215,67 @@ export function CallsView({
   };
 
   return (
-    <>
-      <Card className="gap-4 p-4">
-        {filters}
-        <div className="flex flex-wrap items-end gap-3 border-t pt-4">
-          <div className="grid w-full gap-2 sm:w-64">
-            <Label htmlFor={searchId}>Search these calls</Label>
-            <div className="relative">
-              <SearchIcon
-                aria-hidden
-                className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
-              />
-              <Input
-                id={searchId}
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Agent, person, outcome…"
-                className="pl-8"
-              />
+    <div className="flex min-w-0 flex-col gap-4">
+      <Card className="min-w-0 overflow-hidden">
+        <div className="p-3 sm:p-4">{filters}</div>
+        <div className="grid min-w-0 gap-3 border-t bg-muted/20 p-3 sm:p-4 lg:grid-cols-[minmax(14rem,1fr)_auto] lg:items-end">
+          <div className="flex min-w-0 flex-wrap items-end gap-3">
+            <div className="grid w-full min-w-0 basis-full flex-none gap-1.5 sm:min-w-56 sm:w-auto sm:basis-auto">
+              <Label htmlFor={searchId}>Search these calls</Label>
+              <div className="relative min-w-0">
+                <SearchIcon
+                  aria-hidden
+                  className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+                />
+                <Input
+                  id={searchId}
+                  type="search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="Agent, person, outcome…"
+                  className="h-10 min-w-0 w-full pl-8 sm:h-8"
+                />
+              </div>
             </div>
+            <SegmentedControl
+              aria-label="Kind of call"
+              options={KINDS}
+              value={kind}
+              onValueChange={setKind}
+              className="w-full max-w-full sm:w-auto"
+            />
           </div>
-          <SegmentedControl
-            aria-label="Kind of call"
-            options={KINDS}
-            value={kind}
-            onValueChange={setKind}
-          />
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            <Label htmlFor={sortId} className="text-muted-foreground">
-              Sort
-            </Label>
-            <NativeSelect
-              id={sortId}
-              value={sort}
-              onChange={(e) => setSort(e.target.value as Sort)}
-            >
-              {Object.entries(SORTS).map(([key, s]) => (
-                <NativeSelectOption key={key} value={key}>
-                  {s.label}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+
+          <div
+            className="grid min-w-0 grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center lg:justify-end"
+            aria-label="Call list tools"
+          >
+            <div className="col-span-2 flex min-w-0 items-center gap-2 sm:col-span-1">
+              <Label htmlFor={sortId} className="text-muted-foreground">
+                Sort
+              </Label>
+              <NativeSelect
+                id={sortId}
+                value={sort}
+                onChange={(event) => setSort(event.target.value as Sort)}
+                className="h-10 min-w-0 flex-1 sm:h-8 sm:flex-none"
+              >
+                {Object.entries(SORTS).map(([key, option]) => (
+                  <NativeSelectOption key={key} value={key}>
+                    {option.label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
             <Popover>
-              <PopoverTrigger render={<Button variant="outline" />}>
+              <PopoverTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    className="min-h-11 w-full sm:min-h-8 sm:w-auto"
+                  />
+                }
+              >
                 <Columns3Icon aria-hidden />
                 Columns
               </PopoverTrigger>
@@ -214,20 +284,20 @@ export function CallsView({
                   <legend className="mb-1 text-xs text-muted-foreground">
                     Columns to show
                   </legend>
-                  {COLUMNS.map((c) => (
-                    <Label key={c.key} className="font-normal">
+                  {COLUMNS.map((column) => (
+                    <Label key={column.key} className="min-h-7 font-normal">
                       <Checkbox
-                        checked={!hidden.has(c.key)}
+                        checked={!hidden.has(column.key)}
                         onCheckedChange={(on) =>
-                          setHidden((h) => {
-                            const next = new Set(h);
-                            if (on) next.delete(c.key);
-                            else next.add(c.key);
+                          setHidden((current) => {
+                            const next = new Set(current);
+                            if (on) next.delete(column.key);
+                            else next.add(column.key);
                             return next;
                           })
                         }
                       />
-                      {c.label}
+                      {column.label}
                     </Label>
                   ))}
                 </fieldset>
@@ -237,10 +307,10 @@ export function CallsView({
               variant="outline"
               onClick={exportCsv}
               disabled={shown.length === 0}
+              className="min-h-11 min-w-0 w-full sm:min-h-8 sm:w-auto"
             >
               <DownloadIcon aria-hidden />
-              {/* Exactly the rows shown: these filters, and at most the newest calls loaded. */}
-              Export {shown.length} {shown.length === 1 ? "call" : "calls"} (CSV)
+              <span className="truncate">Export {shown.length} (CSV)</span>
             </Button>
           </div>
         </div>
@@ -266,93 +336,192 @@ export function CallsView({
           </EmptyContent>
         </Empty>
       ) : (
-        <Card>
-          <Table>
-            <caption className="sr-only">
-              Calls, {SORTS[sort].label.toLowerCase()}. Select a call to see
-              its details.
-            </caption>
-            <TableHeader>
-              <TableRow>
-                <TableHead scope="col">When</TableHead>
-                <TableHead scope="col">Agent</TableHead>
-                {columns.map((c) => (
-                  <TableHead key={c.key} scope="col">
-                    {c.label}
-                  </TableHead>
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {shown.map((r) => (
-                <TableRow
-                  key={r.id}
-                  onClick={() => open(r.id)}
-                  data-state={r.id === openId ? "selected" : undefined}
-                  className="cursor-pointer"
+        <>
+          <ul
+            aria-label="Calls on mobile"
+            role="list"
+            className="min-w-0 divide-y overflow-hidden rounded-xl border bg-card md:hidden"
+          >
+            {shown.map((row) => (
+              <li key={row.id} className="min-w-0">
+                <button
+                  type="button"
+                  onClick={() => open(row.id)}
+                  aria-haspopup="dialog"
+                  className="grid min-h-11 min-w-0 w-full gap-3 p-4 text-left outline-none transition-colors hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/50 motion-reduce:transition-none"
                 >
-                  <TableCell className="whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        open(r.id);
-                      }}
-                      className="rounded-sm font-medium outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
-                    >
-                      {r.when}
-                    </button>
-                  </TableCell>
-                  <TableCell>{r.agent}</TableCell>
-                  {columns.map((c) => (
-                    <TableCell key={c.key}>
-                      {c.key === "result" ? (
-                        <Badge variant={OUTCOME_BADGE[r.outcome]}>
-                          {r.result}
-                        </Badge>
-                      ) : (
-                        <span
-                          className={
-                            c.key === "version" ? "font-mono text-xs" : undefined
-                          }
-                        >
-                          {c.value(r) || "–"}
-                        </span>
-                      )}
-                    </TableCell>
+                  <span className="flex min-w-0 items-start justify-between gap-3">
+                    <span className="min-w-0">
+                      <span className="block truncate font-medium">
+                        {row.agent}
+                      </span>
+                      <span className="mt-0.5 block text-xs text-muted-foreground">
+                        {row.when}
+                      </span>
+                    </span>
+                    {!hidden.has("result") && (
+                      <Badge
+                        variant={OUTCOME_BADGE[row.outcome]}
+                        className="shrink-0"
+                      >
+                        {row.result}
+                      </Badge>
+                    )}
+                  </span>
+                  <span className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-3">
+                    {columns
+                      .filter((column) => column.key !== "result")
+                      .map((column) => (
+                        <MobileDetail
+                          key={column.key}
+                          label={column.label}
+                          value={column.value(row) || "–"}
+                          mono={column.key === "version"}
+                        />
+                      ))}
+                  </span>
+                  <span className="sr-only">Open call details</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+
+          <Card
+            className="hidden min-w-0 overflow-hidden md:block"
+            role="region"
+            aria-label="Calls on desktop"
+          >
+            <Table>
+              <caption className="sr-only">
+                Calls, {SORTS[sort].label.toLowerCase()}. Select a call to see
+                its details.
+              </caption>
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col">When</TableHead>
+                  <TableHead scope="col">Agent</TableHead>
+                  {columns.map((column) => (
+                    <TableHead key={column.key} scope="col">
+                      {column.label}
+                    </TableHead>
                   ))}
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </Card>
+              </TableHeader>
+              <TableBody>
+                {shown.map((row) => (
+                  <TableRow
+                    key={row.id}
+                    onClick={() => open(row.id)}
+                    data-state={row.id === openId ? "selected" : undefined}
+                    className="cursor-pointer"
+                  >
+                    <TableCell className="whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          open(row.id);
+                        }}
+                        aria-haspopup="dialog"
+                        aria-label={`Open ${row.agent} call from ${row.when}`}
+                        className="rounded-sm font-medium outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                      >
+                        {row.when}
+                      </button>
+                    </TableCell>
+                    <TableCell className="max-w-56 truncate font-medium">
+                      {row.agent}
+                    </TableCell>
+                    {columns.map((column) => (
+                      <TableCell key={column.key} className="max-w-48">
+                        {column.key === "result" ? (
+                          <Badge variant={OUTCOME_BADGE[row.outcome]}>
+                            {row.result}
+                          </Badge>
+                        ) : (
+                          <span
+                            className={
+                              column.key === "version"
+                                ? "font-mono text-xs tabular-nums"
+                                : "block truncate"
+                            }
+                          >
+                            {column.value(row) || "–"}
+                          </span>
+                        )}
+                      </TableCell>
+                    ))}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </Card>
+        </>
       )}
 
-      <Sheet open={openId !== null} onOpenChange={(o) => !o && open(null)}>
-        <SheetContent className="w-full overflow-y-auto data-[side=right]:sm:max-w-lg">
-          <SheetHeader className="pr-12">
-            <SheetTitle>
-              {openRow ? `${openRow.agent} · ${openRow.when}` : "Call"}
-            </SheetTitle>
+      <Sheet
+        open={openId !== null}
+        onOpenChange={(isOpen) => !isOpen && open(null)}
+      >
+        <SheetContent className="w-full overflow-hidden motion-reduce:transition-none data-[side=right]:sm:max-w-lg">
+          <SheetHeader className="border-b pr-12">
+            <SheetTitle>{openRow?.agent ?? "Call"}</SheetTitle>
             <SheetDescription>
               {openRow
-                ? `${openRow.kind}${openRow.user ? `, by ${openRow.user}` : ""}`
+                ? `${openRow.when} · ${openRow.kind}${openRow.user ? ` · Started by ${openRow.user}` : ""}`
                 : "One call's details"}
             </SheetDescription>
           </SheetHeader>
-          <div className="px-4 pb-6">
-            {detail && detail.id === openId ? (
-              detail.node
-            ) : (
-              <div role="status" aria-label="Loading the call" className="grid gap-3">
-                <Skeleton className="h-6 w-40" />
-                <Skeleton className="h-16" />
-                <Skeleton className="h-32" />
-              </div>
-            )}
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-24">
+            <CallDrawerBody selected={openId} detail={detail} />
           </div>
         </SheetContent>
       </Sheet>
-    </>
+    </div>
+  );
+}
+
+function MobileDetail({
+  label,
+  value,
+  mono,
+}: {
+  label: string;
+  value: string | number;
+  mono: boolean;
+}) {
+  return (
+    <span className="min-w-0">
+      <span className="block text-xs text-muted-foreground">{label}</span>
+      <span
+        className={`mt-0.5 truncate text-sm ${mono ? "font-mono text-xs tabular-nums" : ""}`}
+      >
+        {value}
+      </span>
+    </span>
+  );
+}
+
+export function CallDrawerBody({
+  selected,
+  detail,
+}: {
+  selected: string | null;
+  detail: { id: string; node: React.ReactNode } | null;
+}) {
+  if (detail && detail.id === selected) return detail.node;
+
+  return (
+    <div
+      role="status"
+      aria-label="Loading the call"
+      className="grid gap-4 py-4"
+    >
+      <p className="sr-only">Loading call details</p>
+      <Skeleton className="h-6 w-40 motion-reduce:animate-none" />
+      <Skeleton className="h-20 motion-reduce:animate-none" />
+      <Skeleton className="h-32 motion-reduce:animate-none" />
+      <Skeleton className="h-48 motion-reduce:animate-none" />
+    </div>
   );
 }

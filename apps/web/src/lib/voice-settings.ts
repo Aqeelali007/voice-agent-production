@@ -6,6 +6,8 @@ import type {
 } from "@voice/agent-config";
 import catalogue from "@voice/voice-catalog/sarvam.json";
 
+import { same } from "@/lib/versions";
+
 // What each voice lets you change, so the voice page only offers settings that really work. The runtime
 // applies them the same way (services/voice/voice/tts.py); the ranges are the providers' own.
 
@@ -93,42 +95,59 @@ export function switchVoice(
   };
 }
 
+export type VoiceSettings = {
+  languages: AgentSpec["languages"];
+  voice: Voice;
+  speech: Speech;
+  callLimit: CallLimit | null;
+  handoff: Handoff;
+};
+
+/** The settings as the server takes them; speech only the parts the Voice tab edits. */
+const sent = ({
+  languages,
+  voice,
+  speech,
+  callLimit,
+  handoff,
+}: VoiceSettings) => ({
+  languages,
+  voice,
+  speech: {
+    honorific: speech.honorific?.trim() || undefined,
+    // Empty rows are dropped.
+    pronunciations: speech.pronunciations.filter(
+      (p) => p.word.trim() || p.say_as.trim(),
+    ),
+  },
+  call_limit: callLimit,
+  handoff: {
+    ...handoff,
+    team: handoff.team?.trim() || undefined,
+    destination: handoff.destination?.trim() || undefined,
+  },
+});
+
+const PARTS = {
+  voice: ["languages", "voice", "speech"],
+  calls: ["call_limit", "handoff"],
+} as const;
+
 /**
- * What one tab saves: the Voice tab leaves the call settings out (the server keeps them unchanged), so it
- * can't overwrite them with an old copy. The Settings tab sends the voice settings too, as last saved,
- * because the server requires them; saving revalidates both tabs so that copy is fresh.
+ * What one tab saves: only its own sections that differ from `loaded` (what the tab loaded or last saved).
+ * The server puts them into the current draft and keeps the rest, so another tab or session with an older
+ * copy can't overwrite changes it never made.
  */
 export function settingsToSave(
   part: "voice" | "calls",
-  saved: {
-    languages: AgentSpec["languages"];
-    voice: Voice;
-    speech: Speech;
-    callLimit: CallLimit | null;
-    handoff: Handoff;
-  },
-) {
-  const { languages, voice, speech, callLimit, handoff } = saved;
-  const voiceSettings = {
-    languages,
-    voice,
-    speech: {
-      ...speech,
-      honorific: speech.honorific?.trim() || undefined,
-      // Empty rows are dropped.
-      pronunciations: speech.pronunciations.filter(
-        (p) => p.word.trim() || p.say_as.trim(),
-      ),
-    },
-  };
-  if (part === "voice") return voiceSettings;
-  return {
-    ...voiceSettings,
-    call_limit: callLimit,
-    handoff: {
-      ...handoff,
-      team: handoff.team?.trim() || undefined,
-      destination: handoff.destination?.trim() || undefined,
-    },
-  };
+  current: VoiceSettings,
+  loaded: VoiceSettings,
+): Partial<ReturnType<typeof sent>> {
+  const now = sent(current);
+  const was = sent(loaded);
+  return Object.fromEntries(
+    PARTS[part]
+      .filter((section) => !same(now[section], was[section]))
+      .map((section) => [section, now[section]]),
+  );
 }

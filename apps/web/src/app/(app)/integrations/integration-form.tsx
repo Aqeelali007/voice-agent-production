@@ -72,7 +72,7 @@ export function IntegrationForm({
 
   const secretLabel = form.auth === "bearer" ? "Token" : "API key";
   return (
-    <form onSubmit={save} className="flex max-w-2xl flex-col gap-5">
+    <form onSubmit={save} className="flex min-w-0 flex-col gap-5">
       <FormField
         id="name"
         label="Name"
@@ -163,7 +163,8 @@ export function IntegrationForm({
           )}
         </FormField>
       )}
-      <div className="flex flex-wrap items-center gap-3">
+      {/* the save row bleeds to the edges of its SettingsCard (p-4) as the card's footer strip */}
+      <div className="-mx-4 -mb-4 flex flex-wrap items-center gap-3 border-t bg-muted/20 px-4 py-3">
         <Button type="submit" disabled={saving}>
           {saving ? "Saving…" : id ? "Save" : "Add integration"}
         </Button>

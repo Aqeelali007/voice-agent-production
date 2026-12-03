@@ -28,6 +28,7 @@ export function ConfirmDialog({
   variant = "destructive",
   triggerVariant,
   size,
+  disabled = false,
 }: {
   label: string;
   title: string;
@@ -38,6 +39,7 @@ export function ConfirmDialog({
   variant?: "destructive" | "default";
   triggerVariant?: "destructive" | "default" | "outline";
   size?: "default" | "sm";
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [state, run, pending] = useActionState(async () => {
@@ -52,6 +54,7 @@ export function ConfirmDialog({
         variant={triggerVariant ?? variant}
         size={size}
         className="w-fit"
+        disabled={disabled}
         onClick={() => setOpen(true)}
       >
         {label}

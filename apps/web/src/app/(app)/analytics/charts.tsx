@@ -12,17 +12,43 @@ const callsText = (n: number) => `${n} call${n === 1 ? "" : "s"}`;
 const MARK_FOCUS =
   "rounded-sm outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring";
 
+/** A titled group of panels: the heading sits on the page, not in another card, so panels never nest. */
+export function ChartGroup({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: string;
+  children: React.ReactNode;
+}) {
+  const id = useId();
+  return (
+    <section aria-labelledby={id} className="flex min-w-0 flex-col gap-3">
+      <div className="grid gap-0.5 px-1">
+        <h2 id={id} className="font-semibold">
+          {title}
+        </h2>
+        <p className="text-muted-foreground">{description}</p>
+      </div>
+      {children}
+    </section>
+  );
+}
+
 /** A chart's panel: what it shows, the chart, or what to expect when there's nothing to draw. */
 export function ChartPanel({
   title,
   description,
   empty,
+  flush = false,
   className,
   children,
 }: {
   title: string;
   description: string;
   empty: string | false; // the message, when there's nothing to draw
+  flush?: boolean; // a table runs edge to edge
   className?: string;
   children: React.ReactNode;
 }) {
@@ -31,17 +57,30 @@ export function ChartPanel({
     <section
       aria-labelledby={id}
       className={cn(
-        "flex min-w-0 flex-col gap-4 rounded-xl border bg-card p-4",
+        "flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card shadow-elevated",
         className,
       )}
     >
-      <div className="grid gap-1">
-        <h3 id={id} className="font-semibold">
+      <div className="grid gap-0.5 border-b px-4 py-3">
+        <h3 id={id} className="text-sm font-semibold">
           {title}
         </h3>
-        <p className="text-muted-foreground">{description}</p>
+        <p className="text-xs leading-5 text-muted-foreground">{description}</p>
       </div>
-      {empty ? <p className="text-muted-foreground">{empty}</p> : children}
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 flex-col gap-4",
+          !(flush && !empty) && "p-4",
+        )}
+      >
+        {empty ? (
+          <p className="rounded-lg border border-dashed px-3 py-6 text-center text-muted-foreground">
+            {empty}
+          </p>
+        ) : (
+          children
+        )}
+      </div>
     </section>
   );
 }
@@ -55,17 +94,23 @@ export function Numbers({
   rows: [string, number, string?][];
 }) {
   return (
-    <details>
-      <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground hover:text-foreground">
+    <details className="border-t pt-3">
+      <summary className="w-fit cursor-pointer rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground">
         Show the numbers
       </summary>
-      <table className="mt-2 w-full max-w-sm">
+      <table className="mt-2 w-full max-w-sm text-sm">
         <thead>
           <tr className="border-b">
-            <th scope="col" className="py-1 text-left font-medium">
+            <th
+              scope="col"
+              className="py-1 text-left text-xs font-medium text-muted-foreground"
+            >
               {head[0]}
             </th>
-            <th scope="col" className="py-1 text-right font-medium">
+            <th
+              scope="col"
+              className="py-1 text-right text-xs font-medium text-muted-foreground"
+            >
               {head[1]}
             </th>
           </tr>
@@ -107,7 +152,7 @@ export function BarList({ bars }: { bars: Bar[] }) {
     <ol className="flex flex-col gap-3">
       {bars.map((b) => (
         <li key={b.key} className="flex flex-col gap-1">
-          <p className="wrap-break-word">
+          <p className="text-sm wrap-break-word">
             {b.href ? (
               <Link href={b.href} className={`hover:underline ${MARK_FOCUS}`}>
                 {b.label}
@@ -127,7 +172,7 @@ export function BarList({ bars }: { bars: Bar[] }) {
                 width: `max(2px, calc((100% - 7rem) * ${b.calls / most}))`,
               }}
             />
-            <span className="shrink-0 text-sm text-muted-foreground">
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
               {callsText(b.calls)} · {formatPercent(b.calls / total)}
             </span>
           </div>
@@ -152,7 +197,7 @@ export function Columns({
             aria-hidden
             className="flex h-32 flex-col items-center justify-end gap-1 border-b"
           >
-            <span className="text-xs">{c.calls}</span>
+            <span className="text-xs tabular-nums">{c.calls}</span>
             <div
               className="w-full max-w-6 rounded-t-[4px] bg-chart-1"
               style={{ height: `calc((100% - 1.25rem) * ${c.calls / most})` }}

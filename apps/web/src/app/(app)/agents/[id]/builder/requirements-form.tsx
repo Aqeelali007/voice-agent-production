@@ -34,7 +34,7 @@ export function RequirementsForm({
 
   return (
     <form
-      className="flex flex-col gap-3"
+      className="flex min-w-0 w-full flex-col gap-3"
       // Not a form action: React resets those after every submit, which would lose edits on an error.
       onSubmit={(event) => {
         event.preventDefault();
@@ -94,12 +94,15 @@ export function RequirementsForm({
           </NativeSelect>
         )}
       </FormField>
-      <fieldset className="grid gap-1">
-        <legend className="mb-1 font-medium">
+      <fieldset className="grid min-w-0 gap-1">
+        <legend className="mb-1 wrap-break-word font-medium">
           {OTHER_FIELDS.other_languages}
         </legend>
         {LANGUAGES.map((l) => (
-          <label key={l} className="flex items-center gap-2">
+          <label
+            key={l}
+            className="flex min-w-0 items-center gap-2 wrap-break-word"
+          >
             <input
               type="checkbox"
               name="other_languages"
@@ -110,7 +113,7 @@ export function RequirementsForm({
             {LANGUAGE_NAMES[l]}
           </label>
         ))}
-        <label className="mt-1 flex items-center gap-2">
+        <label className="mt-1 flex min-w-0 items-center gap-2 wrap-break-word">
           <input
             type="checkbox"
             name="language_switching"
@@ -167,16 +170,25 @@ export function RequirementsForm({
         </FormField>
       ))}
       {r.workflows.length > 0 && (
-        <p className="text-muted-foreground">
+        <p className="min-w-0 wrap-break-word text-muted-foreground">
           The call types it knows about change through the conversation.
         </p>
       )}
-      <Button type="submit" size="sm" className="w-fit" disabled={saving}>
+      <Button
+        type="submit"
+        size="sm"
+        className="w-full sm:w-fit"
+        disabled={saving}
+      >
         {saving ? "Saving…" : "Save changes"}
       </Button>
       <p
         role="status"
-        className={result.error ? "text-destructive" : "text-muted-foreground"}
+        className={
+          result.error
+            ? "min-w-0 wrap-break-word text-destructive"
+            : "min-w-0 wrap-break-word text-muted-foreground"
+        }
       >
         {result.error ?? (result.saved && !saving ? "Saved." : "")}
       </p>

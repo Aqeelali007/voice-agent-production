@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { AgentSpec, CallLimit, DEFAULT_SPEECH, Handoff, Speech } from "./spec";
+import { AgentSpec, CallLimit, DEFAULT_SPEECH, Handoff, Speech, Tool } from "./spec";
 import { validateWorkflow } from "./workflow";
 
 const dir = join(import.meta.dirname, "fixtures", "spec");
@@ -44,6 +44,70 @@ describe("agent spec shape", () => {
     expect(CallLimit.safeParse({ max_seconds: 7200, warn_seconds: 0 }).success).toBe(true);
     expect(CallLimit.safeParse({ max_seconds: 7201, warn_seconds: 0 }).success).toBe(false);
   });
+
+  it("keeps the prompt word for word apart from the space around it, and adds none when a spec has none", () => {
+    for (const [, json] of fixtures("valid")) expect(AgentSpec.parse(json)).toStrictEqual(json);
+    const longest = read("valid", "prompt-longest.json") as AgentSpec;
+    expect(longest.prompt).toHaveLength(12_000);
+    expect(AgentSpec.parse({ ...longest, prompt: `\n ${longest.prompt} \n` })).toStrictEqual(longest);
+    expect((read("invalid", "prompt-too-long.json") as AgentSpec).prompt).toHaveLength(12_001);
+  });
+
+  it("extends native tools without changing legacy tool shapes", () => {
+    const legacy = {
+      id: "get_price",
+      name: "Get price",
+      description: "Returns the current price.",
+      input_schema: { type: "object" },
+      integration_id: null,
+    };
+    expect(Tool.parse(legacy)).toStrictEqual(legacy);
+    const native = {
+      ...legacy,
+      action_id: "create_event",
+      connection_required: true,
+      trigger_guidance: "Use after the caller confirms the appointment details.",
+      confirmation_mode: "caller_confirmation",
+      idempotency_mode: "application_key",
+      risk: "medium",
+    };
+    expect(Tool.parse(native)).toStrictEqual(native);
+  });
+
+  it.each([
+    ["action_id", "delete_everything"],
+    ["action_id", null],
+    ["confirmation_mode", "always"],
+    ["idempotency_mode", "retry_blindly"],
+    ["risk", "critical"],
+  ])("rejects an unknown native tool %s", (field, value) => {
+    expect(
+      Tool.safeParse({
+        id: "book",
+        name: "Book",
+        description: "Books an appointment.",
+        input_schema: { type: "object" },
+        integration_id: crypto.randomUUID(),
+        [field]: value,
+      }).success,
+    ).toBe(false);
+  });
+
+  it.each(["url", "headers", "token", "secret", "method", "body", "unknown"])(
+    "rejects provider control or secret field %s",
+    (field) => {
+      expect(
+        Tool.safeParse({
+          id: "book",
+          name: "Book",
+          description: "Books an appointment.",
+          input_schema: { type: "object" },
+          integration_id: crypto.randomUUID(),
+          [field]: "untrusted",
+        }).success,
+      ).toBe(false);
+    },
+  );
 
   it("agent-spec.schema.json matches the zod model", () => {
     const generated = `${JSON.stringify(z.toJSONSchema(AgentSpec), null, 2)}\n`;
@@ -111,6 +175,18 @@ describe("validateWorkflow", () => {
     const issues = issuesAfter(change);
     expect(issues).toContainEqual(expect.objectContaining(expected));
     for (const issue of issues) expect(issue.message).not.toBe("");
+  });
+
+  it("reports a missing greeting only for an agent with a prompt", () => {
+    const noGreeting = (s: AgentSpec) => {
+      Object.assign(node(s, "greet"), { type: "llm_response" });
+    };
+    expect(issuesAfter(noGreeting)).toEqual([]);
+    const missing = { code: "no_greeting", message: "The flow needs a greeting." };
+    const prompt = "## Role\nYou answer for Lakshmi Gas.";
+    expect(issuesAfter((s) => { noGreeting(s); s.prompt = prompt; })).toEqual([missing]);
+    expect(issuesAfter((s) => { noGreeting(s); s.prompt = "x".repeat(12_001); })).toEqual([missing]);
+    expect(issuesAfter((s) => { s.prompt = prompt; })).toEqual([]);
   });
 
   it("allows loops back to an earlier step", () => {

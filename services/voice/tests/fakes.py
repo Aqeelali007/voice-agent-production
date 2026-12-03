@@ -7,12 +7,13 @@ from pathlib import Path
 
 from pipecat.audio.turn.smart_turn.base_smart_turn import BaseSmartTurn
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
-from pipecat.frames.frames import FunctionCallFromLLM, LLMTextFrame, TTSAudioRawFrame
+from pipecat.frames.frames import LLMTextFrame, TTSAudioRawFrame
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.services.sarvam.llm import SarvamLLMService
 from pipecat.services.tts_service import TTSService
 from websockets.protocol import State
 
+from voice.flow import CallFlow
 from voice.handoff import TransferResult
 from voice.spec import Handoff, parse_spec
 
@@ -58,9 +59,11 @@ class FakeApi:
         self.outcomes = {k: list(v) for k, v in (outcomes or {}).items()}
         self.passages = passages or []
         self.calls = []
+        self.confirmations = []
 
-    async def run_tool(self, tool_id, tool_input):
-        self.calls.append((tool_id, tool_input))
+    async def run_tool(self, tool_id, tool_input, attempt_key=None, confirmation=None):
+        self.calls.append((tool_id, tool_input, attempt_key))
+        self.confirmations.append(confirmation)
         queued = self.outcomes.get(tool_id)
         return queued.pop(0) if queued else {"ok": True, "status": 200, "result": '{"done": true}'}
 
@@ -85,50 +88,6 @@ class FakeLLM(SarvamLLMService):
             await asyncio.sleep(self.delay)
             await self.push_frame(LLMTextFrame(word + " "))
             self.sent += 1
-
-
-class ScriptedLLM(SarvamLLMService):
-    """Answers each LLM run with its next step: text to say, ("call", function, args) to call one of the
-    step's functions the way a real LLM does, or an exception to fail like an API error."""
-
-    def __init__(self, *steps):
-        super().__init__(api_key="test")
-        self.steps = list(steps)
-        self.contexts = []
-
-    async def _process_context(self, context):
-        self.contexts.append([dict(m) for m in context.messages])
-        step = self.steps.pop(0) if self.steps else "Okay."
-        if isinstance(step, Exception):
-            raise step
-        if isinstance(step, str):
-            await self.push_frame(LLMTextFrame(step))
-            return
-        _, name, args = step
-        call = FunctionCallFromLLM(
-            function_name=name, tool_call_id=f"call_{len(self.contexts)}", arguments=args, context=context
-        )
-        await self.run_function_calls([call])
-
-
-class FakeSimulator:
-    """The scenario test's caller and business systems, scripted: the caller's lines in order, then done."""
-
-    def __init__(self, lines, tool_outcome=None):
-        self.lines = list(lines)
-        self.tool_outcome = tool_outcome or {"ok": True, "status": 200, "result": '{"status": "on the way"}'}
-        self.seen = []  # the conversation the caller had heard at each of its turns
-        self.tools = []
-
-    async def caller(self, scenario, turns):
-        self.seen.append(turns)
-        return self.lines.pop(0) if self.lines else None
-
-    async def tool(self, scenario, tool, tool_input):
-        self.tools.append((tool.id, tool_input))
-        if isinstance(self.tool_outcome, Exception):
-            raise self.tool_outcome
-        return self.tool_outcome
 
 
 class FakeTTS(TTSService):
@@ -215,3 +174,66 @@ class FakeScribe:
 
     async def close(self):
         self.state = State.CLOSED
+
+
+# --- utilities for speech, turn and ending tests ---
+
+
+class ChunkLLM(SarvamLLMService):
+    """Streams each reply as the given chunks, the way Sarvam's stream may split it."""
+
+    def __init__(self, *replies):
+        super().__init__(api_key="test")
+        self.replies = list(replies)
+        self.contexts = []
+
+    async def _process_context(self, context):
+        self.contexts.append([dict(m) for m in context.messages])
+        for chunk in self.replies.pop(0) if self.replies else ["Okay."]:
+            await self.push_frame(LLMTextFrame(chunk))
+
+
+class RecordingTTS(TTSService):
+    """Records the text sent to the voice and the settings updates it gets."""
+
+    def __init__(self):
+        super().__init__()
+        self.spoken = []
+        self.updates = []
+
+    async def run_tts(self, text, context_id):
+        self.spoken.append(text.strip())
+        # Fake: just return an empty audio frame
+        from pipecat.frames.frames import TTSAudioRawFrame
+
+        yield TTSAudioRawFrame(audio=b"", sample_rate=8000, num_channels=1)
+
+    async def process_frame(self, frame, direction):
+        from pipecat.frames.frames import TTSUpdateSettingsFrame
+
+        if isinstance(frame, TTSUpdateSettingsFrame):
+            self.updates.append(frame.delta)
+        await super().process_frame(frame, direction)
+
+
+def build(spec=SPEC, llm=None, tts=None, **kwargs):
+    """Build a pipeline with the given LLM and TTS (or defaults)."""
+    from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregatorParams
+    from pipecat.processors.filters.identity_filter import IdentityFilter
+    from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
+
+    from voice import pipeline
+
+    call = CallFlow(spec, [], FakeApi())
+    call.enter("intent")
+    params = LLMUserAggregatorParams(user_turn_strategies=ExternalUserTurnStrategies())
+    tts = tts or RecordingTTS()
+    built = pipeline.build_pipeline(
+        call, FakeTransport(), stt=IdentityFilter(), llm=llm, tts=tts, user_params=params, **kwargs
+    )
+    return built, call, tts
+
+
+def said(call):
+    """Get all 'said' event texts from the call."""
+    return [e["text"] for e in call.events if e["type"] == "said"]

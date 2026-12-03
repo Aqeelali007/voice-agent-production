@@ -25,9 +25,9 @@ describe("call activity", () => {
         }}
       />,
     );
-    expect(html).toBe(
-      '<p class="text-destructive">Couldn&#x27;t switch to Indian English: Speech recognition couldn&#x27;t reconnect.</p>',
-    );
+    expect(html).toContain("Couldn&#x27;t switch to Indian English");
+    expect(html).toContain("Speech recognition couldn&#x27;t reconnect.");
+    expect(html).toContain("wrap-break-word");
   });
 
   test.each([

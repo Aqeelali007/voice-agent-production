@@ -7,7 +7,6 @@ import { z } from "zod";
 import { ButtonLink } from "@/components/button-link";
 import { FormField } from "@/components/form-field";
 import { PageBody, PageHeader } from "@/components/page";
-import { StatTiles } from "@/components/stat-tiles";
 import { Button } from "@/components/ui/button";
 import {
   Empty,
@@ -76,7 +75,7 @@ export default function CallsPage({ searchParams }: PageProps<"/calls">) {
   );
 }
 
-async function CallList({
+export async function CallList({
   searchParams,
 }: Pick<PageProps<"/calls">, "searchParams">) {
   const params = await searchParams;
@@ -87,8 +86,14 @@ async function CallList({
     listCalls(scope, filters),
     listAgents(scope),
   ]);
-  // The drawer only opens over a list of calls: with none, the linked call isn't fetched.
-  const opened = open && list.length ? await getCall(scope, open) : undefined;
+  // A drawer link is scoped by the same filters as its list. Never fetch a call
+  // that happened to be supplied in the URL but is outside that result set.
+  const openInList = open
+    ? list.some((call) => call.id === open)
+      ? open
+      : null
+    : null;
+  const opened = openInList ? await getCall(scope, openInList) : undefined;
   const filtered = isFiltered(filters);
   const matching = list[0]?.matching ?? 0;
 
@@ -121,7 +126,7 @@ async function CallList({
   if (other && !(other in LANGUAGE_NAMES)) languages.push([other, other]); // a code the runtime reported
 
   const form = (
-    <form className="flex flex-wrap items-end gap-3">
+    <form className="grid min-w-0 grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:flex lg:flex-wrap">
       {/* a drill-down's day, weekday or hour stays set while the other filters change */}
       {filters.date && <input type="hidden" name="date" value={filters.date} />}
       {filters.weekday !== undefined && (
@@ -140,6 +145,14 @@ async function CallList({
       </Filter>
       <Filter id="agent" label="Agent" value={filters.agent ?? ""}>
         <NativeSelectOption value="">All agents</NativeSelectOption>
+        {filters.agent &&
+          !agents.some((agent) => agent.id === filters.agent) && (
+            <NativeSelectOption value={filters.agent}>
+              {list.find((call) => call.agentId === filters.agent)?.agent ??
+                "Selected agent"}{" "}
+              (archived or unavailable)
+            </NativeSelectOption>
+          )}
         {agents.map((a) => (
           <NativeSelectOption key={a.id} value={a.id}>
             {a.name}
@@ -171,7 +184,7 @@ async function CallList({
           </NativeSelectOption>
         ))}
       </Filter>
-      <Button type="submit" variant="outline">
+      <Button type="submit" variant="outline" className="min-h-11 sm:min-h-8">
         Show
       </Button>
     </form>
@@ -187,40 +200,31 @@ async function CallList({
   );
 
   return (
-    <div className="flex flex-col gap-4">
-      <StatTiles
-        className="lg:grid-cols-3"
-        tiles={[
-          {
-            label: "Calls",
-            value: matching,
-            note: filtered ? "Match these filters" : "All calls so far",
-          },
-          {
-            label: "Ended by the agent",
-            value: formatPercent(
-              rows.length
-                ? rows.filter((r) => r.outcome === "ended").length / rows.length
-                : null,
-            ),
-            note: of,
-          },
-          {
-            label: "Average length",
-            value: finished.length
-              ? formatSeconds(
-                  finished.reduce((a, b) => a + b, 0) / finished.length,
-                )
-              : "–",
-            note: `${of}, finished ones`,
-          },
-        ]}
+    <div className="flex min-w-0 flex-col gap-4 pb-24">
+      <CallMetrics
+        matching={matching}
+        ended={
+          rows.length
+            ? rows.filter((row) => row.outcome === "ended").length / rows.length
+            : null
+        }
+        average={
+          finished.length
+            ? finished.reduce((total, seconds) => total + seconds, 0) /
+              finished.length
+            : null
+        }
+        loaded={list.length}
+        filtered={filtered}
+        of={of}
       />
       {list.length === 0 ? (
         <>
-          {form}
-          {shown}
-          <Empty className="border">
+          <div className="rounded-xl border bg-card p-3 sm:p-4">
+            {form}
+            {shown && <div className="mt-3 text-sm">{shown}</div>}
+          </div>
+          <Empty className="border bg-card">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <PhoneIcon />
@@ -245,6 +249,9 @@ async function CallList({
               )}
             </EmptyContent>
           </Empty>
+          {open && (
+            <MissingCallNotice className="rounded-lg border bg-card px-4 py-3 text-sm" />
+          )}
         </>
       ) : (
         <CallsView
@@ -253,6 +260,9 @@ async function CallList({
           notes={
             <>
               {shown}
+              {open && !opened && (
+                <MissingCallNotice className="rounded-lg border bg-card px-4 py-3 text-sm" />
+              )}
               {matching > list.length && (
                 <p className="text-muted-foreground">
                   The newest {CALL_LIST_LIMIT} of {matching} calls.
@@ -260,7 +270,6 @@ async function CallList({
               )}
             </>
           }
-          initialOpen={open}
           detail={
             open
               ? {
@@ -268,9 +277,7 @@ async function CallList({
                   node: opened ? (
                     <CallDetail call={opened} />
                   ) : (
-                    <p className="text-muted-foreground">
-                      This call isn&apos;t in your workspace, or it was deleted.
-                    </p>
+                    <MissingCallNotice />
                   ),
                 }
               : null
@@ -278,6 +285,15 @@ async function CallList({
         />
       )}
     </div>
+  );
+}
+
+function MissingCallNotice({ className }: { className?: string }) {
+  return (
+    <p role="status" className={className ?? "py-4 text-muted-foreground"}>
+      This call isn&apos;t in your current call view, workspace, or it was
+      deleted.
+    </p>
   );
 }
 
@@ -293,7 +309,7 @@ function Filter({
   children: React.ReactNode;
 }) {
   return (
-    <div className="w-full sm:w-40">
+    <div className="min-w-0 w-full lg:w-40">
       <FormField id={id} label={label}>
         {(control) => (
           <NativeSelect
@@ -307,6 +323,66 @@ function Filter({
         )}
       </FormField>
     </div>
+  );
+}
+
+function CallMetrics({
+  matching,
+  ended,
+  average,
+  loaded,
+  filtered,
+  of,
+}: {
+  matching: number;
+  ended: number | null;
+  average: number | null;
+  loaded: number;
+  filtered: boolean;
+  of: string;
+}) {
+  const metrics = [
+    {
+      label: "Calls in this view",
+      value: matching,
+      note:
+        matching > loaded
+          ? `Newest ${loaded} loaded`
+          : filtered
+            ? "Match these filters"
+            : "All calls so far",
+    },
+    {
+      label: "Ended by the agent",
+      value: formatPercent(ended),
+      note: of,
+    },
+    {
+      label: "Average length",
+      value: average === null ? "–" : formatSeconds(average),
+      note: `${of}, finished ones`,
+    },
+  ];
+
+  return (
+    <dl
+      aria-label="Call summary"
+      className="grid min-w-0 divide-y overflow-hidden rounded-xl border bg-card shadow-elevated sm:grid-cols-3 sm:divide-x sm:divide-y-0"
+    >
+      {metrics.map((metric) => (
+        <div key={metric.label} className="min-w-0 px-4 py-3">
+          <dt className="text-xs font-medium text-muted-foreground">
+            {metric.label}
+          </dt>
+          <dd className="mt-1 truncate text-2xl font-semibold tracking-tight tabular-nums">
+            {metric.value}
+          </dd>
+          <dd className="mt-0.5 text-xs leading-4 text-muted-foreground">
+            {metric.note}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

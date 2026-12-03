@@ -6,7 +6,6 @@ import { Fragment, Suspense } from "react";
 import { z } from "zod";
 
 import { approveAgentAction } from "@/app/(app)/agents/actions";
-import { AgentSetupProgress } from "@/app/(app)/agents/[id]/setup-progress";
 import { ButtonLink } from "@/components/button-link";
 import { ConfirmButton } from "@/components/confirm-button";
 import { PageBody, PageHeader } from "@/components/page";
@@ -20,27 +19,23 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { Verdict } from "@/db/schema";
 import { capabilities } from "@/lib/capabilities";
 import { NODE_TYPE_LABELS } from "@/lib/flow/ops";
 import { changesBetween } from "@/lib/versions";
 import { agentTypeLabel, formatDateTime, LANGUAGE_NAMES } from "@/lib/format";
 import { describeSpec, getAgent } from "@/server/agents/agents";
-import { type ApprovalPart, live, reviewDraft } from "@/server/agents/approval";
-import { getBuilder } from "@/server/builder/builder";
+import {
+  type ApprovalPart,
+  live,
+  phoneAgentProblem,
+  reviewDraft,
+} from "@/server/agents/approval";
 import { requireOrg } from "@/server/tenancy";
 
 // Everything the agent's draft will do, section by section, with a link to where each is edited, then what
 // still keeps it from being approved, or the approval itself (src/server/agents/approval.ts).
 
 export const metadata: Metadata = { title: "Review" };
-
-const VERDICTS: Record<Verdict, string> = {
-  pass: "passed",
-  fail: "failed",
-  critical: "failed critically",
-  error: "didn't run",
-};
 
 const ESCALATIONS = {
   transfer: "transfer",
@@ -66,31 +61,28 @@ export default function ReviewPage({
   );
 }
 
-async function Review({
+export async function Review({
   params,
 }: Pick<PageProps<"/agents/[id]/review">, "params">) {
   const { id } = await params;
   const parsed = z.uuid().safeParse(id);
   if (!parsed.success) notFound();
   const scope = await requireOrg();
-  const [found, builder] = await Promise.all([
-    getAgent(scope, parsed.data),
-    getBuilder(scope, parsed.data),
-  ]);
+  const [found] = await Promise.all([getAgent(scope, parsed.data)]);
   if (!found) notFound();
-  const reviewed = await reviewDraft(scope, found);
+  const [reviewed, phoneProblem] = await Promise.all([
+    reviewDraft(scope, found),
+    phoneAgentProblem(scope, parsed.data),
+  ]);
   const { agent } = found;
   const base = `/agents/${agent.id}`;
   // Where each part is changed. The runtime's settings live in .env, so its problems say what to do.
   const edit: Record<ApprovalPart, { href: string; label: string } | null> = {
-    design: builder
-      ? { href: `${base}/builder`, label: "Open the builder" }
-      : null,
+    design: null,
     flow: { href: `${base}/flow`, label: "Open the call flow" },
     voice: { href: `${base}/voice`, label: "Voice and languages" },
     knowledge: { href: "/knowledge", label: "Knowledge" },
     tools: { href: `${base}/tools`, label: "Tools" },
-    tests: { href: `${base}/test`, label: "Open the tests" },
     runtime: null,
   };
 
@@ -102,7 +94,6 @@ async function Review({
           Agent page
         </ButtonLink>
       </PageHeader>
-      <AgentSetupProgress agentId={agent.id} current="review" />
       <PageBody>
         {!reviewed ? (
           <Empty className="border">
@@ -123,6 +114,7 @@ async function Review({
             inUse={found.versions.find((v) => v.id === agent.deployedVersionId)}
             isLive={live(agent.status)}
             edit={edit}
+            phoneProblem={phoneProblem}
           />
         )}
       </PageBody>
@@ -132,12 +124,14 @@ async function Review({
 
 function ReviewSections({
   agentId,
-  reviewed: { version, spec, integrations, documents, run, problems },
+  reviewed: { version, spec, integrations, documents, problems },
   inUse,
   isLive,
   edit,
+  phoneProblem,
 }: {
   agentId: string;
+  phoneProblem?: string; // who may approve an agent with a phone number (approval.ts)
   reviewed: NonNullable<Awaited<ReturnType<typeof reviewDraft>>>;
   inUse?: { id: string; number: number; spec: AgentSpec | null };
   isLive: boolean;
@@ -146,6 +140,8 @@ function ReviewSections({
   const { languages, personality } = spec;
   const { voice } = describeSpec(spec);
   const approved = version.state === "approved";
+  const training = { href: `/agents/${agentId}/training`, label: "Training" };
+  const inPrompt = spec.prompt ? "None besides its prompt" : undefined;
   const behaviour = [
     languages.auto_detect && "Detects the caller's language",
     languages.allow_switching && "Switches languages when the caller does",
@@ -153,15 +149,9 @@ function ReviewSections({
   ].filter((b) => b !== false);
   const speech = spec.speech ?? DEFAULT_SPEECH;
   const delivery = [
-    speech.backchannel.enabled
-      ? `Listening sounds after the caller has spoken for ${speech.backchannel.min_speech_secs} s, at most once every ${speech.backchannel.cooldown_secs} s`
-      : "No listening sounds",
-    speech.match_caller_pace
-      ? "Matches the caller's pace"
-      : "Keeps its own pace",
-    speech.honorific && `Addresses callers as “${speech.honorific}”`,
+    ...(speech.honorific ? [`Addresses callers as “${speech.honorific}”`] : []),
     ...speech.pronunciations.map((p) => `Says “${p.word}” as “${p.say_as}”`),
-  ].filter((d) => d !== undefined);
+  ];
   const { can, cannot } = capabilities(spec, { integrations, documents });
   const outcome = Object.keys(
     (spec.outcome_schema.properties as object | undefined) ?? {},
@@ -206,7 +196,14 @@ function ReviewSections({
         </div>
       </Section>
 
-      <Section title="Agent" description="Who it is and what it's for.">
+      <Section
+        title="Agent"
+        description={
+          spec.prompt
+            ? "A summary of who it is and what it's for. On calls it follows its prompt instead."
+            : "Who it is and what it's for."
+        }
+      >
         <Details
           rows={[
             ["Name", spec.agent.name],
@@ -223,6 +220,18 @@ function ReviewSections({
         />
         <EditLink to={edit.design} />
       </Section>
+
+      {spec.prompt && (
+        <Section
+          title="Prompt"
+          description="The exact text it follows on calls, along with its call flow."
+        >
+          <p className="min-w-0 wrap-break-word whitespace-pre-wrap">
+            {spec.prompt}
+          </p>
+          <EditLink to={training} />
+        </Section>
+      )}
 
       <Section
         title="Languages and voice"
@@ -256,7 +265,14 @@ function ReviewSections({
                 .filter(Boolean)
                 .join(", "),
             ],
-            ["Speech delivery", <List key="s" items={delivery} />],
+            [
+              "Speech delivery",
+              <List
+                key="s"
+                items={delivery}
+                empty="No form of address or pronunciations"
+              />,
+            ],
           ]}
         />
         <EditLink to={edit.voice} />
@@ -311,11 +327,18 @@ function ReviewSections({
 
       <Section
         title="Rules"
-        description="What it must never do, when it hands over, and what happens after the call."
+        description={
+          spec.prompt
+            ? "Any rules added to the ones in its prompt, and what happens after the call."
+            : "What it must never do, when it hands over, and what happens after the call."
+        }
       >
         <Details
           rows={[
-            ["Guardrails", <List key="g" items={spec.guardrails} />],
+            [
+              "Guardrails",
+              <List key="g" items={spec.guardrails} empty={inPrompt} />,
+            ],
             [
               "Escalation",
               <List
@@ -324,6 +347,7 @@ function ReviewSections({
                   (r) =>
                     `${r.when}: ${ESCALATIONS[r.action]}${r.target ? ` to ${r.target}` : ""}`,
                 )}
+                empty={inPrompt}
               />,
             ],
             [
@@ -336,26 +360,6 @@ function ReviewSections({
             ["Outcome recorded", outcome.join(", ") || "Nothing"],
           ]}
         />
-        <EditLink to={edit.design} />
-      </Section>
-
-      <Section
-        title="Scenario tests"
-        description={
-          run
-            ? `Last run ${formatDateTime(run.createdAt)}${run.current ? "" : ", before the draft changed"}.`
-            : "Not run yet."
-        }
-      >
-        <List
-          items={
-            run
-              ? run.results.map((r) => `${r.name}: ${VERDICTS[r.verdict]}`)
-              : spec.test_scenarios.map((s) => s.name)
-          }
-          empty="No test scenarios."
-        />
-        <EditLink to={edit.tests} />
       </Section>
 
       <Section
@@ -391,8 +395,14 @@ function ReviewSections({
               Every part checks out. Approving also asks the voice runtime to
               confirm it can run this version.
             </p>
+            {phoneProblem && (
+              <p role="note" id="approve-blocked">
+                {phoneProblem}
+              </p>
+            )}
             <ConfirmButton
               variant="default"
+              disabled={Boolean(phoneProblem)}
               label={`Approve version ${version.number}…`}
               warning={`Approve version ${version.number} of “${spec.agent.name}”? It can't change after this. ${isLive ? "New calls use it from now on." : "The agent is set up offline and takes no calls until you switch it on."}`}
               confirmLabel="Approve"

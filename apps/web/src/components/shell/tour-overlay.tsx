@@ -63,7 +63,13 @@ function show(index: number) {
   return target ? { index, rect: target.getBoundingClientRect() } : null;
 }
 
-function TourOverlay({ first, onClose }: { first: number; onClose: () => void }) {
+function TourOverlay({
+  first,
+  onClose,
+}: {
+  first: number;
+  onClose: () => void;
+}) {
   const [current, setCurrent] = useState(() => show(first));
   const popover = useRef<HTMLDivElement>(null);
   const index = current?.index ?? first;
@@ -115,14 +121,19 @@ function TourOverlay({ first, onClose }: { first: number; onClose: () => void })
       }
       if (event.key !== "Tab" || !popover.current) return;
       const focusable = [
-        ...popover.current.querySelectorAll<HTMLElement>("button:not(:disabled)"),
+        ...popover.current.querySelectorAll<HTMLElement>(
+          "button:not(:disabled)",
+        ),
       ];
       const [firstEl, lastEl] = [focusable[0], focusable.at(-1)];
       const active = document.activeElement;
       if (!popover.current.contains(active)) {
         event.preventDefault();
         (event.shiftKey ? lastEl : firstEl)?.focus();
-      } else if (event.shiftKey && (active === firstEl || active === popover.current)) {
+      } else if (
+        event.shiftKey &&
+        (active === firstEl || active === popover.current)
+      ) {
         event.preventDefault();
         lastEl?.focus();
       } else if (!event.shiftKey && active === lastEl) {
@@ -138,16 +149,28 @@ function TourOverlay({ first, onClose }: { first: number; onClose: () => void })
   const pad = 4;
   const fitsRight = rect.right + GAP + WIDTH < window.innerWidth - 8;
   const position = fitsRight
-    ? { left: rect.right + GAP, top: Math.max(8, Math.min(rect.top - 8, window.innerHeight - 280)) }
-    : { left: Math.max(8, Math.min(rect.right - WIDTH, window.innerWidth - WIDTH - 8)), top: rect.bottom + GAP };
+    ? {
+        left: rect.right + GAP,
+        top: Math.max(8, Math.min(rect.top - 8, window.innerHeight - 280)),
+      }
+    : {
+        left: Math.max(
+          8,
+          Math.min(rect.right - WIDTH, window.innerWidth - WIDTH - 8),
+        ),
+        top: rect.bottom + GAP,
+      };
 
   return (
     // A click on the dim page keeps focus in the popover instead of moving it to the body.
-    <div className="fixed inset-0 z-[100]" onMouseDown={(e) => e.preventDefault()}>
+    <div
+      className="fixed inset-0 z-[100]"
+      onMouseDown={(e) => e.preventDefault()}
+    >
       {/* The dim page, with a hole over the target. */}
       <div
         aria-hidden
-        className="pointer-events-none fixed rounded-lg shadow-[0_0_0_9999px_rgb(0_0_0/0.55)] ring-2 ring-white/80 motion-safe:transition-all motion-safe:duration-200"
+        className="pointer-events-none fixed rounded-lg shadow-[0_0_0_9999px_rgb(0_0_0/0.55)] ring-2 ring-highlight motion-safe:transition-all motion-safe:duration-200"
         style={{
           left: rect.left - pad,
           top: rect.top - pad,
@@ -173,7 +196,10 @@ function TourOverlay({ first, onClose }: { first: number; onClose: () => void })
             {count.shown.map((i) => (
               <li
                 key={i}
-                className={cn("h-1 w-3 rounded-full", i <= index ? "bg-primary" : "bg-muted")}
+                className={cn(
+                  "h-1 w-3 rounded-full",
+                  i <= index ? "bg-primary" : "bg-muted",
+                )}
               />
             ))}
           </ol>
@@ -201,7 +227,9 @@ function TourOverlay({ first, onClose }: { first: number; onClose: () => void })
           </Button>
           <Button size="sm" onClick={() => go(next)}>
             {next === null ? "Done" : "Next"}
-            {next !== null && <ArrowRightIcon data-icon="inline-end" aria-hidden />}
+            {next !== null && (
+              <ArrowRightIcon data-icon="inline-end" aria-hidden />
+            )}
           </Button>
         </div>
       </div>

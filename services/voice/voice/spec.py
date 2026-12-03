@@ -4,7 +4,14 @@ tests/test_spec.py runs both against the same fixtures (packages/agent-config/fi
 from typing import Annotated, Any, Literal
 
 from annotated_types import Ge, Le, MaxLen, MinLen
-from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    StringConstraints,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Key = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
@@ -84,12 +91,71 @@ class WorkflowEdge(_Strict):
     condition: Text | None = None
 
 
+_TOOL_METADATA_FIELDS = (
+    "action_id",
+    "connection_required",
+    "trigger_guidance",
+    "confirmation_mode",
+    "idempotency_mode",
+    "risk",
+)
+
+
+def _omit_null_from_tool_metadata_schema(schema: dict[str, Any]) -> None:
+    for field in _TOOL_METADATA_FIELDS:
+        property_schema = schema["properties"][field]
+        property_schema.pop("default", None)
+        alternatives = property_schema.pop("anyOf")
+        property_schema.update(next(value for value in alternatives if value.get("type") != "null"))
+
+
 class Tool(_Strict):
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True,
+        json_schema_extra=_omit_null_from_tool_metadata_schema,
+    )
+
     id: Key
     name: Text
     description: Text
     input_schema: ObjectSchema
     integration_id: Uuid | None  # None until the user connects an integration
+    action_id: (
+        Literal[
+            "execute",
+            "check_availability",
+            "find_free_slots",
+            "create_event",
+            "list_events",
+            "reschedule_event",
+            "cancel_event",
+            "append_lead",
+            "update_lead",
+            "create_lead",
+            "send_template",
+        ]
+        | None
+    ) = None
+    connection_required: bool | None = None
+    trigger_guidance: Text | None = None
+    confirmation_mode: Literal["none", "caller_confirmation", "configured"] | None = None
+    idempotency_mode: Literal["safe_read", "application_key", "method_dependent"] | None = None
+    risk: Literal["low", "medium", "high"] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_metadata(self, handler: Any) -> Any:
+        data = handler(self)
+        for field in set(_TOOL_METADATA_FIELDS) - self.model_fields_set:
+            data.pop(field, None)
+        return data
+
+    @field_validator(*_TOOL_METADATA_FIELDS, mode="before")
+    @classmethod
+    def _metadata_is_not_nullable_when_supplied(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("Optional tool metadata must be omitted rather than null.")
+        return value
 
 
 class Agent(_Strict):
@@ -256,6 +322,7 @@ class AgentSpec(_Strict):
     spec_version: Literal[2]
     agent: Agent
     personality: Personality
+    prompt: _short_text(12_000) | None = None  # said to the LLM word for word (voice/context.py)
     languages: Languages
     voice: Voice
     speech: Speech | None = None

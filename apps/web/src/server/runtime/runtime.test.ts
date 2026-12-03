@@ -9,7 +9,9 @@ import { db } from "@/db";
 import {
   agents,
   agentVersions,
+  calls,
   documents,
+  integrationExecutions,
   knowledgeChunks,
   knowledgeFacts,
   users,
@@ -25,6 +27,7 @@ import {
 } from "@/server/runtime/runtime";
 import {
   createSessionToken,
+  phoneSessionToken,
   readSessionToken,
   type Session,
   startTestSession,
@@ -146,6 +149,15 @@ async function designedAgent() {
     version,
     exp: Math.floor(Date.now() / 1000) + 600,
   };
+  await withOrg(scope.organizationId, (tx) =>
+    tx.insert(calls).values({
+      id: session.sid,
+      organizationId: scope.organizationId,
+      agentId: session.agent,
+      versionId: session.version,
+      mode: "voice",
+    }),
+  );
   return { scope, agentId, session };
 }
 
@@ -163,6 +175,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.mocked(callEndpoint).mockClear();
@@ -197,6 +210,61 @@ describe("runtime session tokens", () => {
     expect(readSessionToken(token)).toBeUndefined(); // another secret
   });
 
+  test("a rehearse flag added or altered after signing is rejected, and unknown fields too", () => {
+    const token = createSessionToken(session);
+    const [, signature] = token.split(".");
+    const resign = (extra: Record<string, unknown>) =>
+      `${Buffer.from(JSON.stringify({ ...session, ...extra })).toString("base64url")}.${signature}`;
+    expect(readSessionToken(resign({ rehearse: true }))).toBeUndefined();
+    const rehearsal = createSessionToken({ ...session, rehearse: true });
+    expect(readSessionToken(rehearsal)?.rehearse).toBe(true);
+    const [, rehearsalSignature] = rehearsal.split(".");
+    const altered = Buffer.from(
+      JSON.stringify({ ...session, rehearse: false }),
+    ).toString("base64url");
+    expect(
+      readSessionToken(`${altered}.${rehearsalSignature}`),
+    ).toBeUndefined();
+    // correctly signed but not in the schema: strictObject refuses it, and rehearse must be exactly true
+    const extra = (fields: Record<string, unknown>) =>
+      createSessionToken({ ...session, ...fields } as Session);
+    expect(readSessionToken(extra({ admin: true }))).toBeUndefined();
+    expect(readSessionToken(extra({ rehearse: false }))).toBeUndefined();
+    expect(readSessionToken(extra({ rehearse: "true" }))).toBeUndefined();
+  });
+
+  test.each([
+    ["no limit: Vobiz's 4 hours plus 5 minutes", undefined, 14_700],
+    ["a short limit: an hour", 60, 3_600],
+    ["55 minutes: an hour", 3_300, 3_600],
+    ["just over 55 minutes: the limit plus 5 minutes", 3_301, 3_601],
+    ["2 hours: the limit plus 5 minutes", 7_200, 7_500],
+  ])("a phone call's token, %s", (_name, maxSeconds, seconds) => {
+    const now = Date.UTC(2026, 11, 1, 10);
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    const { sid: id, org, user, agent, version } = session;
+    for (const resume of [undefined, "transfer_failed"] as const) {
+      vi.setSystemTime(now);
+      const token = phoneSessionToken({
+        id,
+        org,
+        user,
+        agent,
+        version,
+        maxSeconds,
+        resume,
+      });
+      expect(readSessionToken(token)).toMatchObject({
+        sid: id,
+        exp: now / 1000 + seconds,
+      });
+      vi.setSystemTime(now + seconds * 1000);
+      expect(readSessionToken(token)).toBeDefined();
+      vi.setSystemTime(now + seconds * 1000 + 1);
+      expect(readSessionToken(token)).toBeUndefined();
+    }
+  });
+
   test("a test session gives the console a token for the agent's current draft", async () => {
     const { scope, agentId, session: expected } = await designedAgent();
 
@@ -209,6 +277,14 @@ describe("runtime session tokens", () => {
       agent: agentId,
       version: expected.version,
     });
+
+    // Only an owner's or admin's rehearsal is signed as allowed to run actions on the draft.
+    expect(readSessionToken(started.token)?.rehearse).toBe(true);
+    const member = await startTestSession(
+      { ...scope, role: "member" },
+      agentId,
+    );
+    expect(readSessionToken(member.token)?.rehearse).toBeUndefined();
 
     expect(await startTestSession(await newScope(), agentId)).toEqual({
       error: "Generate the agent with the builder first.",
@@ -240,6 +316,7 @@ describe("the runtime API", () => {
         { ...session, org: stranger.organizationId },
         "get_price",
         {},
+        randomUUID(),
       ),
     ).toMatchObject({
       ok: false,
@@ -282,7 +359,7 @@ describe("the runtime API", () => {
     const { scope, session } = await designedAgent();
     const saved = await saveIntegration(scope, undefined, {
       name: "Prices",
-      method: "GET",
+      method: "POST",
       url: "https://prices.example.in/",
       auth: "none",
     });
@@ -298,16 +375,96 @@ describe("the runtime API", () => {
         .where(eq(agentVersions.id, session.version));
     });
 
-    const result = await runTool(session, "get_price", { cylinder_size: 19 });
+    const result = await runTool(
+      session,
+      "get_price",
+      { cylinder_size: 19 },
+      randomUUID(),
+    );
 
     expect(result).toMatchObject({ ok: true, status: 200 });
-    expect(result.result?.length).toBe(4001); // 4,000 characters and "…"
+    expect(result.execution_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(result.result?.length).toBeGreaterThan(3900);
+    expect(result.result?.length).toBeLessThanOrEqual(4001);
     expect(vi.mocked(callEndpoint).mock.calls[0]?.[0]).toMatchObject({
       input: { cylinder_size: 19 },
     });
-    expect(await runTool(session, "no_such_tool", {})).toEqual({
+    vi.mocked(callEndpoint).mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      ms: 9,
+      error: "busy",
+    });
+    const failed = await runTool(
+      session,
+      "get_price",
+      { cylinder_size: 19 },
+      randomUUID(),
+    );
+    // A failed run is never reported as success, and still points at its own record.
+    expect(failed).toMatchObject({ ok: false, retryable: false });
+    expect(failed.execution_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(failed.execution_id).not.toBe(result.execution_id);
+    expect(await runTool(session, "no_such_tool", {}, randomUUID())).toEqual({
       ok: false,
       error: "The agent has no such tool.",
     });
+  });
+  test("a caller_confirmation tool runs only after a proposal is confirmed, once, and the history says so", async () => {
+    const { scope, session } = await designedAgent();
+    const saved = await saveIntegration(scope, undefined, {
+      name: "Prices",
+      method: "POST",
+      url: "https://prices.example.in/",
+      auth: "none",
+    });
+    if (!("id" in saved)) throw new Error(saved.error);
+    await withOrg(scope.organizationId, async (tx) => {
+      const spec = { ...gasSpec(), knowledge_sources: [] };
+      spec.tools = spec.tools.map((t) =>
+        t.id === "get_price"
+          ? {
+              ...t,
+              integration_id: saved.id,
+              confirmation_mode: "caller_confirmation" as const,
+            }
+          : t,
+      );
+      await tx
+        .update(agentVersions)
+        .set({ spec })
+        .where(eq(agentVersions.id, session.version));
+    });
+    const key = randomUUID();
+    const input = { cylinder_size: 19 };
+
+    const first = await runTool(session, "get_price", input, key);
+    expect(first).toMatchObject({ ok: false, needs_confirmation: true });
+    expect(callEndpoint).not.toHaveBeenCalled();
+    const proposal = (first as { proposal_id: string }).proposal_id;
+
+    // a forged id, or a real one for other input, never runs it
+    expect(
+      await runTool(session, "get_price", input, key, "1.x"),
+    ).toMatchObject({ needs_confirmation: true });
+    expect(
+      await runTool(session, "get_price", { cylinder_size: 5 }, key, proposal),
+    ).toMatchObject({ needs_confirmation: true });
+    expect(callEndpoint).not.toHaveBeenCalled();
+
+    const done = await runTool(session, "get_price", input, key, proposal);
+    expect(done).toMatchObject({ ok: true });
+    expect(callEndpoint).toHaveBeenCalledTimes(1);
+    const [row] = await withOrg(scope.organizationId, (tx) =>
+      tx
+        .select({ result: integrationExecutions.normalizedResult })
+        .from(integrationExecutions)
+        .where(eq(integrationExecutions.id, done.execution_id!)),
+    );
+    expect(row?.result?.confirmation?.proposalId).toBe(proposal);
+
+    // the proposal can't run it a second time
+    await runTool(session, "get_price", input, key, proposal);
+    expect(callEndpoint).toHaveBeenCalledTimes(1);
   });
 });

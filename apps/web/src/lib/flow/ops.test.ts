@@ -1,19 +1,27 @@
 import { readFileSync } from "node:fs";
 
-import { AgentSpec, validateWorkflow } from "@voice/agent-config";
+import {
+  AgentSpec,
+  type NodeType,
+  validateWorkflow,
+} from "@voice/agent-config";
 import { describe, expect, test } from "vitest";
 
 import {
-  addNode,
   connect,
   removeEdge,
   removeNode,
   uniqueId,
   updateEdge,
   updateNode,
+  type Workflow,
 } from "@/lib/flow/ops";
-import { layoutWorkflow } from "@/lib/flow/layout";
 import { listProblems } from "@/lib/flow/problems";
+
+const withStep = (w: Workflow, id: string, type: NodeType): Workflow => ({
+  ...w,
+  nodes: [...w.nodes, { id, type, name: id }],
+});
 
 const gas = () =>
   AgentSpec.parse(
@@ -29,18 +37,11 @@ const gas = () =>
   );
 
 describe("flow editing", () => {
-  test("new steps get unique ids", () => {
+  test("new ids are unique", () => {
     const w = gas().workflow;
     expect(uniqueId(w, "greet")).toBe("greet_2");
-    const first = addNode(w, "retry", { x: 0, y: 0 });
-    const second = addNode(first.workflow, "retry", { x: 0, y: 0 });
-    expect([first.id, second.id]).toEqual(["retry", "retry_2"]);
-    expect(second.workflow.nodes.at(-1)).toEqual({
-      id: "retry_2",
-      type: "retry",
-      name: "Retry",
-      position: { x: 0, y: 0 },
-    });
+    expect(uniqueId(withStep(w, "greet_2", "retry"), "greet")).toBe("greet_3");
+    expect(uniqueId(w, "retry")).toBe("retry");
   });
 
   test("editing a step keeps its id, and an emptied optional field is removed", () => {
@@ -58,6 +59,8 @@ describe("flow editing", () => {
     expect(spec.workflow.nodes.find((n) => n.id === "greet")?.name).toBe("");
     expect(listProblems(spec)).toContainEqual({
       message: "Name can't be empty.",
+      code: "empty_text",
+      field: "name",
       node: "greet",
     });
   });
@@ -71,10 +74,7 @@ describe("flow editing", () => {
   });
 
   test("a new connection gets the usual kind for its source step", () => {
-    const base = addNode(gas().workflow, "llm_response", {
-      x: 0,
-      y: 0,
-    }).workflow;
+    const base = withStep(gas().workflow, "llm_response", "llm_response");
     const fromDecision = connect(base, "intent", "llm_response");
     expect(fromDecision.workflow.edges.at(-1)).toMatchObject({
       kind: "branch",
@@ -114,7 +114,7 @@ describe("flow editing", () => {
 
   test("the result of every operation is still a valid spec shape", () => {
     let w = gas().workflow;
-    w = addNode(w, "information_collection", { x: 10, y: 20 }).workflow;
+    w = withStep(w, "information_collection", "information_collection");
     w = connect(w, "information_collection", "closing").workflow;
     w = updateNode(w, "information_collection", { name: "Collect details" });
     w = removeNode(w, "faq");
@@ -128,6 +128,8 @@ describe("flow problems", () => {
     spec.workflow = updateNode(spec.workflow, "greet", { name: " " });
     expect(listProblems(spec)).toContainEqual({
       message: "Name can't be empty.",
+      code: "empty_text",
+      field: "name",
       node: "greet",
     });
   });
@@ -138,19 +140,5 @@ describe("flow problems", () => {
     expect(listProblems(spec)).toContainEqual(
       expect.objectContaining({ code: "start_outgoing", node: "start" }),
     );
-  });
-
-  test("ELK places every step without overlaps", async () => {
-    const laid = await layoutWorkflow(gas().workflow);
-    const boxes = laid.nodes.map((n) => n.position!);
-    expect(
-      boxes.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)),
-    ).toBe(true);
-    const key = (p: { x: number; y: number }) =>
-      `${Math.round(p.x)}:${Math.round(p.y)}`;
-    expect(new Set(boxes.map(key)).size).toBe(boxes.length);
-    const start = laid.nodes.find((n) => n.id === "start")!.position!;
-    const closing = laid.nodes.find((n) => n.id === "closing")!.position!;
-    expect(start.y).toBeLessThan(closing.y); // top to bottom along the call
   });
 });

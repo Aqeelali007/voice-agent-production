@@ -24,7 +24,10 @@ export default function CampaignsPage() {
         icon={MegaphoneIcon}
       >
         <SampleBadge />
-        <NotConnectedButton size="sm" what="Contact lists arrive with campaigns, which need phone calling.">
+        <NotConnectedButton
+          size="sm"
+          what="Contact lists arrive with campaigns, which need phone calling."
+        >
           <ListIcon data-icon="inline-start" aria-hidden />
           Lists
         </NotConnectedButton>

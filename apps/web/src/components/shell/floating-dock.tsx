@@ -61,7 +61,11 @@ function Support() {
               : "Thanks for telling us. Feedback isn't sent anywhere yet."}
           </PopoverDescription>
         </div>
-        <div role="group" aria-label="Rate your experience" className="flex justify-between">
+        <div
+          role="group"
+          aria-label="Rate your experience"
+          className="flex justify-between"
+        >
           {RATINGS.map(({ emoji, label }, i) => (
             <button
               key={label}
@@ -80,7 +84,9 @@ function Support() {
         </div>
         <div className="grid gap-2 border-t pt-3">
           <div className="flex items-center justify-between">
-            <p className="text-xs font-medium text-muted-foreground">Contact us</p>
+            <p className="text-xs font-medium text-muted-foreground">
+              Contact us
+            </p>
             <SampleBadge />
           </div>
           {/* Sample details, so plain text: nothing to email or call yet. */}
@@ -92,7 +98,9 @@ function Support() {
             <PhoneIcon aria-hidden className="size-4 text-muted-foreground" />
             <span className="font-mono text-xs">{SAMPLE_SUPPORT.phone}</span>
           </p>
-          <p className="text-xs text-muted-foreground">{SAMPLE_SUPPORT.hours}</p>
+          <p className="text-xs text-muted-foreground">
+            {SAMPLE_SUPPORT.hours}
+          </p>
         </div>
       </PopoverContent>
     </Popover>

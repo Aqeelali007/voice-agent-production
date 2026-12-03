@@ -3,8 +3,19 @@ import { type NextRequest, NextResponse } from "next/server";
 
 // Everything is private unless listed here, so a new page is protected by default.
 const PUBLIC_PAGES = new Set(["/", "/sign-in"]);
-// /api/runtime/ checks its own session token (src/server/runtime/session.ts), not the cookie.
-const PUBLIC_PREFIXES = ["/api/auth/", "/api/runtime/"];
+// /api/runtime/ checks its own session token (src/server/runtime/session.ts), not the cookie; /api/telephony/vobiz/
+// checks each workspace's Vobiz signature (src/server/telephony/inbound.ts; its kyc route, our parent account's:
+// src/server/telephony/numbers.ts); /api/billing/razorpay/ checks
+// Razorpay's webhook signature (src/server/billing/topup.ts).
+const PUBLIC_PREFIXES = [
+  "/api/auth/",
+  "/api/runtime/",
+  "/api/telephony/vobiz/",
+  // VoiceLink's end-of-call webhook: a signed workspace ticket (src/server/telephony/voicelink-calls.ts). Not the whole
+  // prefix: its KYC upload route needs the signed-in session. (Its connect route is under /api/runtime/, ticket-checked.)
+  "/api/telephony/voicelink/status",
+  "/api/billing/razorpay/",
+];
 
 /**
  * A fast first gate: sends visitors without a session cookie to sign-in. It doesn't validate the

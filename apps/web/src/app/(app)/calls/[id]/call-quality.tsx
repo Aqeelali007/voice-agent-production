@@ -35,42 +35,53 @@ export function CallQuality({
       title="Call quality"
       description="Checks of this call, one by one. Measured checks come from what the call recorded; the AI's verdicts are its judgement of the transcript and can be wrong."
     >
-      <div className="grid gap-3">
-        <h3 className="font-medium">Measured from the call</h3>
-        <ul className="grid gap-2">
-          {measured.map((m) => (
-            <Item
-              key={m.check}
-              label={CHECKS[m.check]}
-              verdict={m.verdict}
-              detail={m.evidence}
-            />
-          ))}
-        </ul>
-      </div>
-      <div className="grid gap-3">
-        <h3 className="font-medium">Judged by AI</h3>
-        {judged?.length ? (
-          <ul className="grid gap-2">
-            {judged.map((j) => (
+      <div className="grid min-w-0 gap-5">
+        <section
+          aria-label="Measured call quality"
+          className="grid min-w-0 gap-3"
+        >
+          <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            Measured from the call
+          </h3>
+          <ul className="grid min-w-0 gap-2">
+            {measured.map((m) => (
               <Item
-                key={j.item}
-                label={RUBRIC[j.item].label}
-                verdict={j.verdict}
-                detail={j.evidence ? `“${j.evidence}”` : "No quote given."}
+                key={m.check}
+                label={CHECKS[m.check]}
+                verdict={m.verdict}
+                detail={m.evidence}
               />
             ))}
           </ul>
-        ) : (
-          <p className="text-muted-foreground">{judgedNote}</p>
-        )}
-        <ul className="grid gap-2">
-          <Item
-            label={`${FOLLOW_UPS_LABEL} (promises found by AI, status marked by your team)`}
-            verdict={followUps?.verdict ?? null}
-            detail={followUps?.evidence ?? ""}
-          />
-        </ul>
+        </section>
+        <section aria-label="AI call quality" className="grid min-w-0 gap-3">
+          <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            Judged by AI
+          </h3>
+          {judged?.length ? (
+            <ul className="grid min-w-0 gap-2">
+              {judged.map((j) => (
+                <Item
+                  key={j.item}
+                  label={RUBRIC[j.item].label}
+                  verdict={j.verdict}
+                  detail={j.evidence ? `“${j.evidence}”` : "No quote given."}
+                />
+              ))}
+            </ul>
+          ) : (
+            <p className="rounded-lg border bg-muted/20 px-3 py-2 text-sm leading-5 text-muted-foreground">
+              {judgedNote}
+            </p>
+          )}
+          <ul className="grid min-w-0 gap-2">
+            <Item
+              label={`${FOLLOW_UPS_LABEL} (promises found by AI, status marked by your team)`}
+              verdict={followUps?.verdict ?? null}
+              detail={followUps?.evidence ?? ""}
+            />
+          </ul>
+        </section>
       </div>
     </Section>
   );
@@ -86,8 +97,8 @@ function Item({
   detail: string;
 }) {
   return (
-    <li className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium">
+    <li className="grid min-w-0 grid-cols-1 gap-2 rounded-lg border bg-muted/10 px-3 py-2.5 sm:grid-cols-[8.5rem_minmax(0,1fr)] sm:items-start">
+      <span className="inline-flex h-6 w-fit shrink-0 items-center gap-1.5 rounded-full border px-2 text-xs font-medium">
         <span
           aria-hidden
           className={cn(
@@ -97,10 +108,12 @@ function Item({
         />
         {verdict ? VERDICTS[verdict] : "Not checked yet"}
       </span>
-      <span className="font-medium">{label}</span>
-      <span className="min-w-0 wrap-break-word text-muted-foreground">
-        {detail}
-      </span>
+      <div className="min-w-0">
+        <p className="text-sm font-medium">{label}</p>
+        <p className="mt-0.5 min-w-0 text-xs leading-5 wrap-break-word text-muted-foreground">
+          {detail}
+        </p>
+      </div>
     </li>
   );
 }

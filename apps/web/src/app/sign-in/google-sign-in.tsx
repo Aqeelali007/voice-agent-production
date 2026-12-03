@@ -1,5 +1,6 @@
 "use client";
 
+import { CircleAlertIcon, Loader2Icon } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -23,15 +24,25 @@ export function GoogleSignIn({ next }: { next: string }) {
     <>
       <Button
         size="lg"
-        className="w-full"
+        variant="outline"
+        className="h-10 w-full text-sm"
         onClick={signIn}
         disabled={state === "redirecting"}
+        aria-busy={state === "redirecting"}
       >
-        <GoogleMark />
+        {state === "redirecting" ? (
+          <Loader2Icon className="motion-safe:animate-spin" aria-hidden />
+        ) : (
+          <GoogleMark />
+        )}
         {state === "redirecting" ? "Opening Google…" : "Continue with Google"}
       </Button>
       {state === "failed" && (
-        <p role="alert" className="text-destructive">
+        <p
+          role="alert"
+          className="flex gap-2 rounded-lg bg-destructive-soft p-3 text-destructive"
+        >
+          <CircleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
           Couldn&apos;t reach Google sign-in. Check your connection and try
           again.
         </p>

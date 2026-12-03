@@ -1,26 +1,12 @@
 "use client";
 
-import {
-  CopyIcon,
-  CopyPlusIcon,
-  EllipsisIcon,
-  MonitorSpeakerIcon,
-  PhoneIcon,
-} from "lucide-react";
-import Link from "next/link";
+import { CopyIcon, CopyPlusIcon, EllipsisIcon } from "lucide-react";
 import { unstable_rethrow } from "next/navigation";
 import { useState, useTransition } from "react";
 
 import { duplicateAgentAction } from "@/app/(app)/agents/actions";
+import { ButtonLink } from "@/components/button-link";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,47 +14,29 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-/** "Test call": talk to the draft in the browser (the Test page). Calling a phone needs a phone line, which doesn't exist yet. */
-export function TestCallDialog({ agentId }: { agentId: string }) {
+export function EmployeeHeaderActions({ agentId }: { agentId: string }) {
   return (
-    <Dialog>
-      <DialogTrigger render={<Button variant="outline" />}>
-        <PhoneIcon aria-hidden />
-        Test call
-      </DialogTrigger>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Test call</DialogTitle>
-          <DialogDescription>
-            Talk to the current draft the way a caller would.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="grid gap-3">
-          <Link
-            href={`/agents/${agentId}/test`}
-            className="flex items-start gap-3 rounded-lg border p-3 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
-          >
-            <MonitorSpeakerIcon aria-hidden className="mt-0.5 size-4" />
-            <span className="grid gap-0.5">
-              <span className="font-medium">Talk here in the browser</span>
-              <span className="text-muted-foreground">
-                Speak or type with your microphone on the Test page.
-              </span>
-            </span>
-          </Link>
-          <div
-            aria-disabled
-            className="flex items-start gap-3 rounded-lg border border-dashed p-3 text-muted-foreground"
-          >
-            <PhoneIcon aria-hidden className="mt-0.5 size-4" />
-            <span className="grid gap-0.5">
-              <span className="font-medium">Call my phone</span>
-              <span>Not available yet: no phone line is connected.</span>
-            </span>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
+    <div
+      aria-label="Employee actions"
+      className="grid min-w-0 w-full grid-cols-2 gap-2 sm:flex sm:w-auto"
+    >
+      <ButtonLink
+        href={`/calls?agent=${agentId}`}
+        className="w-full min-w-0 sm:w-auto"
+      >
+        View results
+      </ButtonLink>
+      <ButtonLink
+        href={`/agents/${agentId}/test`}
+        variant="outline"
+        className="w-full min-w-0 sm:w-auto"
+      >
+        Rehearse
+      </ButtonLink>
+      <div className="flex min-w-0 items-center justify-end sm:contents">
+        <MoreMenu agentId={agentId} />
+      </div>
+    </div>
   );
 }
 
@@ -84,6 +52,7 @@ export function MoreMenu({ agentId }: { agentId: string }) {
       setFailed(false);
       setNotice("Employee ID copied");
     } catch {
+      setFailed(true);
       setNotice(`Couldn't copy. The employee ID is ${agentId}`);
     }
   };
@@ -115,7 +84,9 @@ export function MoreMenu({ agentId }: { agentId: string }) {
                   unstable_rethrow(error); // that redirect
                 }
                 setFailed(true);
-                setNotice("Couldn't duplicate this employee. Please try again.");
+                setNotice(
+                  "Couldn't duplicate this employee. Please try again.",
+                );
               })
             }
           >

@@ -147,10 +147,79 @@ async def test_first_provider_content_delta_emits_an_output_marker(monkeypatch):
     assert sum(isinstance(frame, LLMProviderOutputFrame) for frame in down) == 1
 
 
-def test_runtime_gemma_uses_low_reasoning_effort(monkeypatch):
+def test_runtime_gemma_sets_no_reasoning_effort(monkeypatch):
+    """Live calls don't use reasoning effort (latency; SPEC-prototype.md)."""
     from voice.pipeline import make_llm
 
     monkeypatch.setenv("SARVAM_API_KEY", "test")
     llm = make_llm()
 
-    assert llm._settings.reasoning_effort == "low"
+    assert llm._settings.reasoning_effort is None
+
+
+def chunk(**delta):
+    return SimpleNamespace(
+        usage=None,
+        model=None,
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(content=delta.get("content"), tool_calls=delta.get("calls"))
+            )
+        ],
+    )
+
+
+def tool_delta(name=None, arguments="", id=None):
+    return SimpleNamespace(index=0, id=id, function=SimpleNamespace(name=name, arguments=arguments))
+
+
+async def run_llm(monkeypatch, stream, failures=None):
+    """One reply from a simulated Sarvam stream (or an error); returns (frames, calls run, failures)."""
+
+    async def completions(self, context):
+        return stream()
+
+    monkeypatch.setattr(SarvamLLMService, "get_chat_completions", completions)
+    llm = GemmaLLMService(api_key="test")
+    ran = []
+
+    async def check(params):
+        ran.append(params.arguments)
+        await params.result_callback({"free": True})
+
+    llm.register_function("check", check)
+    reported = []
+    llm.on_failure = lambda reason: reported.append(reason) or "Sorry, couldn't do that."
+    context = LLMContext([{"role": "user", "content": "hi"}])
+    down, _ = await run_test(llm, frames_to_send=[LLMContextFrame(context)])
+    return "".join(f.text for f in down if isinstance(f, LLMTextFrame)), ran, reported
+
+
+async def test_a_required_call_whose_name_and_first_arguments_share_a_delta_still_runs(monkeypatch):
+    # Seen live 2026-12-02 with tool_choice "required": Pipecat read only the first entry, lost '{"end' and
+    # dropped the call as invalid JSON, so nothing ran and the caller heard nothing.
+    async def stream():
+        yield chunk(calls=[tool_delta("check", "", "call-1"), tool_delta(arguments='{"end')])
+        yield chunk(calls=[tool_delta(arguments='At": "x", "startAt": "y"}')])
+
+    said, ran, reported = await run_llm(monkeypatch, stream)
+    assert ran == [{"endAt": "x", "startAt": "y"}]
+    assert reported == []
+
+
+async def test_a_failed_model_call_is_said_and_reported_not_silent(monkeypatch):
+    async def stream():
+        raise RuntimeError("boom")
+        yield
+
+    said, ran, reported = await run_llm(monkeypatch, stream)
+    assert said == "Sorry, couldn't do that."
+    assert reported == ["The model failed (RuntimeError)."]
+
+
+async def test_a_reply_with_no_words_and_no_call_is_said_and_reported(monkeypatch):
+    async def stream():
+        yield chunk(content="")
+
+    said, ran, reported = await run_llm(monkeypatch, stream)
+    assert said == "Sorry, couldn't do that." and reported == ["The model gave no reply."]

@@ -106,4 +106,3 @@ export const talkTimeLeft = (credits: number, tier: Tier) =>
 /** A price in ₹ with GST, rounded to whole rupees. */
 export const priceWithTax = (rupees: number) =>
   Math.round(rupees * (1 + TAX_RATE));
-

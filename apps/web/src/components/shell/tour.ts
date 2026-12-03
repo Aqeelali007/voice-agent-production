@@ -13,13 +13,13 @@ const nav = (href: string) => `[data-sidebar="sidebar"] a[href="${href}"]`;
 export const TOUR_STEPS: TourStep[] = [
   {
     target: nav("/dashboard"),
-    title: "Start at Home",
+    title: "Start at Overview",
     body: "Your setup steps and how calls are going, all on one page.",
   },
   {
     target: nav("/agents/new"),
-    title: "Hire an employee",
-    body: "Describe the job in your own words, or start from a template. The builder asks about anything it still needs.",
+    title: "New agent",
+    body: "Describe the job in your own words, or start from a template. You then answer a few questions and review the agent.",
   },
   {
     target: nav("/agents"),
@@ -38,12 +38,12 @@ export const TOUR_STEPS: TourStep[] = [
   },
   {
     target: nav("/numbers"),
-    title: "Numbers & channels",
-    body: "Where you'll pick a phone number for callers to reach your employees.",
+    title: "Phone numbers",
+    body: "Get a phone number for callers to reach your employees, paid from your credits.",
   },
   {
     target: nav("/billing"),
-    title: "Credits & billing",
+    title: "Billing",
     body: "Your balance and what calls cost. Calls use credits by the minute.",
   },
   {

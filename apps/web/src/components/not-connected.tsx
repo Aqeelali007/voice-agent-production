@@ -33,7 +33,12 @@ export function NotConnectedButton({
     <Popover>
       <PopoverTrigger
         render={
-          <Button variant={variant} size={size} disabled={disabled} className={className} />
+          <Button
+            variant={variant}
+            size={size}
+            disabled={disabled}
+            className={className}
+          />
         }
       >
         {children}

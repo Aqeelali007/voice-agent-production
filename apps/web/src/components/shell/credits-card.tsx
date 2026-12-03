@@ -1,51 +1,54 @@
 import { PlusIcon } from "lucide-react";
+import { Suspense, use } from "react";
 
 import { ButtonLink } from "@/components/button-link";
-import { SampleBadge } from "@/components/sample-badge";
-import {
-  creditSummary,
-  SAMPLE_AGENT,
-  SAMPLE_CALLS,
-  SAMPLE_CREDITS,
-  talkTimeLeft,
-} from "@/lib/sample";
+import type { ShellData } from "@/components/shell/load-shell";
+import { Skeleton } from "@/components/ui/skeleton";
+import { formatCredits, formatPaise } from "@/lib/credits";
 import { cn } from "@/lib/utils";
 
-/** "about 3 min of talk", or "under a minute of talk". */
-export function talkTimeLabel(minutes: number) {
-  return minutes < 1
-    ? "under a minute of talk"
-    : `about ${Math.floor(minutes)} min of talk`;
-}
-
-/** The credit balance, pinned to the bottom of the sidebar. Sample data until billing exists. */
-export function CreditsCard() {
-  const { balance, low } = creditSummary(SAMPLE_CALLS, SAMPLE_CREDITS);
+/** The workspace's credit balance as a compact row pinned to the bottom of the sidebar. */
+export function CreditsCard({ shell }: { shell: Promise<ShellData | null> }) {
   return (
     <section
       aria-label="Credits"
-      className="grid gap-1 rounded-xl border bg-card p-3 shadow-xs group-data-[collapsible=icon]:hidden"
+      className="flex items-center gap-2 rounded-lg border bg-card px-2.5 py-2 shadow-xs group-data-[collapsible=icon]:hidden"
     >
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-xs font-medium text-muted-foreground">Credits</h2>
-        <SampleBadge />
+      <div className="grid min-w-0 flex-1 gap-0.5">
+        <Suspense fallback={<Skeleton className="h-8 w-full" />}>
+          <Balance shell={shell} />
+        </Suspense>
       </div>
-      <p
-        className={cn(
-          "text-2xl leading-tight font-semibold tabular-nums",
-          low && "text-warning",
-        )}
+      <ButtonLink
+        href="/billing/add"
+        size="icon-sm"
+        variant="outline"
+        aria-label="Add credits"
+        title="Add credits"
       >
-        {balance}
-        {low && <span className="sr-only"> (low balance)</span>}
-      </p>
-      <p className="text-xs text-muted-foreground">
-        {talkTimeLabel(talkTimeLeft(balance, SAMPLE_AGENT.tier))}
-      </p>
-      <ButtonLink href="/billing/add" size="sm" className="mt-1.5 w-full">
         <PlusIcon aria-hidden />
-        Add credits
       </ButtonLink>
     </section>
+  );
+}
+
+function Balance({ shell }: { shell: Promise<ShellData | null> }) {
+  const paise = use(shell)?.creditPaise;
+  if (paise === undefined)
+    return <p className="text-[0.8125rem] text-muted-foreground">Credits</p>;
+  return (
+    <>
+      <p className="flex items-center gap-1.5 text-[0.8125rem] leading-tight">
+        <span
+          className={cn("font-semibold tabular-nums", !paise && "text-warning")}
+        >
+          {formatCredits(paise)}
+        </span>
+        <span className="text-muted-foreground">credits</span>
+      </p>
+      <p className="truncate text-[0.6875rem] text-muted-foreground">
+        {formatPaise(paise)} prepaid
+      </p>
+    </>
   );
 }

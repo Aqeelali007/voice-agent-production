@@ -5,6 +5,9 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
 
+import { GetOnlineHint } from "@/app/(app)/agents/[id]/_components/get-online-hint";
+import { PromptForm } from "@/app/(app)/agents/[id]/training/prompt-form";
+import { RulesEditor } from "@/app/(app)/agents/[id]/training/rules-editor";
 import { RecommendationActions } from "@/app/(app)/improvements/recommendation-actions";
 import { ButtonLink } from "@/components/button-link";
 import { PageBody } from "@/components/page";
@@ -13,6 +16,7 @@ import {
   Card,
   CardAction,
   CardContent,
+  CardDescription,
   CardHeader,
   CardRows,
   CardTitle,
@@ -54,7 +58,7 @@ export default function TrainingPage({
   );
 }
 
-async function Training({
+export async function Training({
   params,
 }: Pick<PageProps<"/agents/[id]/training">, "params">) {
   const { id } = await params;
@@ -78,14 +82,52 @@ async function Training({
 
   return (
     <PageBody>
+      <GetOnlineHint agentId={id} part="knowledge" />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
         <div className="flex min-w-0 flex-col gap-4">
+          {spec?.prompt && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Prompt</CardTitle>
+                <CardDescription>
+                  The exact text the agent follows on calls, along with its call
+                  script. Saving makes a draft you approve before callers hear
+                  it. Earlier prompts stay in the version history.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <PromptForm agentId={id} prompt={spec.prompt} />
+              </CardContent>
+            </Card>
+          )}
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Rules</CardTitle>
+              <CardDescription>
+                What the agent must always or never do on a call, on top of its{" "}
+                {spec?.prompt && "prompt and "}
+                built-in rules. Saving makes a draft you approve before callers
+                hear it.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {spec ? (
+                <RulesEditor agentId={id} rules={rules} />
+              ) : (
+                <p className="text-muted-foreground">
+                  Rules can be written once the employee is designed. They are
+                  written when the agent is created.
+                </p>
+              )}
+            </CardContent>
+          </Card>
+
           <Card>
             <CardHeader>
               <CardTitle>What it knows</CardTitle>
               <span className="text-muted-foreground">
-                {knowledge.length} document{knowledge.length === 1 ? "" : "s"} ·{" "}
-                {rules.length} rule{rules.length === 1 ? "" : "s"}
+                {knowledge.length} document{knowledge.length === 1 ? "" : "s"}
               </span>
               <CardAction>
                 <ButtonLink href="/knowledge" variant="ghost" size="sm">
@@ -93,13 +135,13 @@ async function Training({
                 </ButtonLink>
               </CardAction>
             </CardHeader>
-            {knowledge.length + rules.length === 0 ? (
+            {knowledge.length === 0 ? (
               <Empty>
                 <EmptyHeader>
                   <EmptyMedia variant="icon">
                     <FileTextIcon />
                   </EmptyMedia>
-                  <EmptyTitle>Nothing attached yet</EmptyTitle>
+                  <EmptyTitle>No documents attached yet</EmptyTitle>
                   <EmptyDescription>
                     Upload documents on the Knowledge page; the builder attaches
                     every ready document when it generates the employee.
@@ -131,14 +173,6 @@ async function Training({
                         A deleted document
                       </span>
                     )}
-                  </li>
-                ))}
-                {rules.map((rule, i) => (
-                  <li key={`rule-${i}`} className="flex items-start gap-3">
-                    <Badge variant="outline">Rule</Badge>
-                    <span className="min-w-0 flex-1 wrap-break-word">
-                      {rule}
-                    </span>
                   </li>
                 ))}
               </CardRows>
@@ -232,24 +266,11 @@ async function Training({
           </CardHeader>
           <CardContent className="grid gap-3">
             <p className="text-muted-foreground">
-              Upload price lists, FAQs or policies on the Knowledge page, then
-              generate the employee again in the AI builder: it attaches every
-              ready document. Approving a fix above changes the script or adds a
-              rule. Each change makes a draft you approve before callers hear
-              it.
+              Upload price lists, FAQs or policies on the Knowledge page, and it
+              attaches every ready document. Approving a fix above changes the
+              script or adds a rule. Each change makes a draft you approve
+              before callers hear it.
             </p>
-            <div className="flex flex-wrap gap-2">
-              <ButtonLink href="/knowledge" variant="outline" size="sm">
-                Upload documents
-              </ButtonLink>
-              <ButtonLink
-                href={`/agents/${id}/test`}
-                variant="outline"
-                size="sm"
-              >
-                Try it out
-              </ButtonLink>
-            </div>
           </CardContent>
         </Card>
       </div>

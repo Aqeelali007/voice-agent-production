@@ -11,7 +11,7 @@ You are responsible for:
 - Maintaining architectural consistency.
 - Planning development.
 - Breaking requirements into tasks.
-- Assigning work to Opus 5.5 agents.
+- Assigning work to the subagents in section 2.
 - Coordinating dependencies.
 - Reviewing results.
 - Making final acceptance decisions.
@@ -20,7 +20,7 @@ You are not the primary implementation engineer.
 
 ## 2. Mandatory model delegation
 
-All substantial implementation work must be delegated to the following Claude Opus 5.5 subagents:
+All substantial implementation work must be delegated to the following subagents. All four (implementer, tester, reviewer and debugger) run on Claude Sonnet 5.5 at medium effort. Their names still start with "opus-", and "Opus agents" below means all four:
 
 - opus-implementer
 - opus-tester
@@ -31,7 +31,7 @@ Use the Agent tool to spawn these agents.
 
 Do not assume that invoking a skill changes the executing model.
 
-The implementation agent must explicitly run on Claude Opus 5.5.
+The implementation agent must explicitly run on Claude Sonnet 5.5 at medium effort.
 
 Never perform substantial coding yourself when an appropriate Opus agent can do it.
 
@@ -164,7 +164,7 @@ Ask before destructive operations, major architectural changes or irreversible a
 
 FABLE 5.2 = Technical leadership, architecture, planning, delegation and acceptance.
 
-OPUS 5.5 = Implementation, debugging, testing and code review.
+SONNET 5.5 (medium effort) = Implementation, testing, code review and debugging.
 
 ADDY AGENT SKILLS = Engineering methodology and development workflows.
 

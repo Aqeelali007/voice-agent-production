@@ -35,8 +35,8 @@ class Hangup(Protocol):
 
 
 class PipelineHangup:
-    """Ends a browser call by ending its pipeline, which closes the WebRTC connection with it.
-    shortcut: browser calls only; when phone calls come, the telephony provider's hang-up goes here too."""
+    """Ends a call by ending its pipeline, which closes the WebRTC connection with it, or, on a phone call,
+    sends Vobiz the stream's `stop`, which hangs up (voice/vobiz.py)."""
 
     def __init__(self, worker):
         self._worker = worker
@@ -64,25 +64,29 @@ async def enforce_call_limit(
     now: Callable[[], float] = time.time,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     grace: float = GOODBYE_GRACE_SECS,
+    cap: int | None = None,
 ) -> None:
     """Runs from the caller's connection (voice/bot.py); cancelled when the call ends first. Without a limit
     in the spec it returns at once. `started_at` (epoch seconds) is when the call first started, as the
     dashboard recorded it: a reconnect gets only the time left, and ends at once if that's gone. `remind` has
-    the agent reply now (with the warning in its prompt); if it fails, the end still comes."""
+    the agent reply now (with the warning in its prompt); if it fails, the end still comes. `cap` (a phone
+    token's max_seconds: the credit left) shortens the spec's limit, or is the limit if there's none."""
     limit = call.spec.call_limit
-    if not limit:
+    max_seconds = min(limit.max_seconds, cap) if limit and cap else (cap or (limit and limit.max_seconds))
+    if not max_seconds:
         return
-    left = limit.max_seconds - (max(0.0, now() - started_at) if started_at else 0.0)
-    if limit.warn_seconds and left > limit.warn_seconds:
-        await sleep(left - limit.warn_seconds)
+    warn = limit.warn_seconds if limit else None
+    left = max_seconds - (max(0.0, now() - started_at) if started_at else 0.0)
+    if warn and left > warn:
+        await sleep(left - warn)
         if not call.state.ended:
-            call.state.time_warning = limit.warn_seconds
-            call.emit("time_warning", seconds_left=limit.warn_seconds)
+            call.state.time_warning = warn
+            call.emit("time_warning", seconds_left=warn)
             try:
                 await remind()
             except Exception as error:
                 logger.warning(f"the time limit's warning couldn't be said: {error!r}")
-        await sleep(limit.warn_seconds)
+        await sleep(warn)
     elif left > 0:  # no warning, or a reconnect already inside the warning time
         await sleep(left)
     if call.end("time_limit"):
