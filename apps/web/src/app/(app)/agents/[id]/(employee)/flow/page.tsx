@@ -19,6 +19,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { getAgent } from "@/server/agents/agents";
 import { reviewDraft } from "@/server/agents/approval";
+import { canManage } from "@/server/workspace";
 import { requireOrg } from "@/server/tenancy";
 
 export const metadata: Metadata = { title: "Call script" };
@@ -78,7 +79,12 @@ export async function Flow({
     <>
       <PageBody>
         {spec ? (
-          <CallFlow agentId={id} spec={spec} next={next} />
+          <CallFlow
+            agentId={id}
+            spec={spec}
+            next={next}
+            editable={canManage(scope)}
+          />
         ) : (
           <Empty className="border">
             <EmptyHeader>

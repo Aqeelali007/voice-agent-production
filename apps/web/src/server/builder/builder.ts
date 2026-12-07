@@ -386,6 +386,10 @@ export async function generateDraft(scope: OrgScope, agentId: string) {
       },
       ...(call_limit && { call_limit }),
       ...(before?.handoff && { handoff: before.handoff }),
+      // A first design is flexible; a redesign keeps the owner's value, or none (guided) as it was.
+      ...(before
+        ? before.conversation && { conversation: before.conversation }
+        : { conversation: { mode: "open", end_uninterested: false } }),
       ...(before?.prompt && {
         prompt: before.prompt,
         guardrails: rules,

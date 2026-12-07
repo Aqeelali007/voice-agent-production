@@ -12,9 +12,13 @@ import {
   attachIntegration,
   CONFIRM_SUFFIX,
   connectTools,
+  customGuidanceOf,
   listAssignableNativeActions,
   mapToolsToNative,
   matchNativeAction,
+  setIntegrationActions,
+  setToolGuidance,
+  setToolRole,
 } from "@/server/agents/tools";
 import { startingOrganization } from "@/server/organizations";
 import { type OrgScope, withOrg } from "@/server/tenancy";
@@ -541,5 +545,209 @@ describe("generic tools to native actions", () => {
     const tools = (await getAgent(scope, id))!.spec!.tools;
     expect(tools.some((t) => !t.action_id)).toBe(false);
     expect(tools).toHaveLength(6); // the six calendar actions the catalog implements, once each
+  });
+
+  test("a GET custom API attaches as safe_read, a POST one does not; a chosen role is kept", async () => {
+    const scope = await newScope("Owner");
+    const [get, post] = await Promise.all(
+      (["GET", "POST"] as const).map(async (method) => {
+        const [row] = await withOrg(scope.organizationId, (tx) =>
+          tx
+            .insert(integrations)
+            .values({
+              organizationId: scope.organizationId,
+              name: method,
+              provider: "custom_api",
+              method,
+              url: "https://orders.example.test",
+            })
+            .returning(),
+        );
+        return row!;
+      }),
+    );
+    const tool = (id: string) => ({
+      id,
+      name: id,
+      description: id,
+      input_schema: { type: "object" as const, properties: {} },
+      integration_id: null,
+    });
+    // The builder labelled "make" a record action; a custom API must not inherit that.
+    const id = await agentWithEmptyTools(scope, [
+      tool("look"),
+      { ...tool("make"), role: "record" as const },
+    ]);
+    const guidance = { look: "When asked.", make: "When asked." };
+    await connectTools(scope, id, {
+      connections: { look: get.id, make: post.id },
+      guidance,
+    });
+    const saved = (await getAgent(scope, id))!.spec!.tools;
+    expect(saved.find((t) => t.id === "look")!.idempotency_mode).toBe(
+      "safe_read",
+    );
+    expect(saved.find((t) => t.id === "make")).not.toHaveProperty(
+      "idempotency_mode",
+    );
+
+    expect(saved.find((t) => t.id === "make")).not.toHaveProperty("role");
+    expect(await setToolRole(scope, id, "make", "record")).not.toHaveProperty(
+      "error",
+    );
+    await connectTools(scope, id, {
+      connections: { look: get.id, make: post.id },
+      guidance,
+    });
+    expect(
+      (await getAgent(scope, id))!.spec!.tools.find((t) => t.id === "make")!
+        .role,
+    ).toBe("record");
+    expect(await setToolRole(scope, id, "nope", "offer")).toHaveProperty(
+      "error",
+    );
+  });
+});
+
+describe("in my own words", () => {
+  const CREATE = "native_google_calendar_cancel_event";
+  async function attached() {
+    const scope = await newScope("Owner");
+    const id = await agentWithEmptyTools(scope);
+    const connection = await fullCalendar(scope);
+    await attachIntegration(scope, id, connection.id);
+    const tool = async () =>
+      (await getAgent(scope, id))!.spec!.tools.find((t) => t.id === CREATE)!;
+    return { scope, id, connection, tool };
+  }
+
+  test("saves the text as the tool's guidance with role request, keeping the caller's yes", async () => {
+    const { scope, id, tool } = await attached();
+    const text = "Only after the caller agrees to a site visit";
+    expect(await setToolGuidance(scope, id, CREATE, text)).not.toHaveProperty(
+      "error",
+    );
+    const saved = await tool();
+    expect(saved.role).toBe("request");
+    expect(saved.trigger_guidance).toBe(text + CONFIRM_SUFFIX);
+    expect(customGuidanceOf(saved)).toBe(text);
+  });
+
+  test("a re-save and a re-attach keep it; choosing a standard option restores the default", async () => {
+    const { scope, id, connection, tool } = await attached();
+    const text = "Only after the caller agrees to a site visit";
+    await setToolGuidance(scope, id, CREATE, text);
+    await setIntegrationActions(scope, id, connection.id, ["cancel_event"]);
+    await attachIntegration(scope, id, connection.id);
+    expect(customGuidanceOf(await tool())).toBe(text);
+    expect(await setToolRole(scope, id, CREATE, "offer")).not.toHaveProperty(
+      "error",
+    );
+    const back = await tool();
+    expect(back.role).toBe("offer");
+    expect(customGuidanceOf(back)).toBeUndefined();
+    expect(back.trigger_guidance).toMatch(/^Use this action when/);
+    expect(back.trigger_guidance).toContain(CONFIRM_SUFFIX);
+  });
+
+  test("cleans the text and refuses short, long, empty and member saves", async () => {
+    const { scope, id, tool } = await attached();
+    await setToolGuidance(
+      scope,
+      id,
+      CREATE,
+      "<b>Only</b>\u0000 {when} asked\n\nnicely",
+    );
+    expect(customGuidanceOf(await tool())).toBe("bOnly/b when asked nicely");
+    for (const bad of ["", "  abc ", "x".repeat(301)])
+      expect(await setToolGuidance(scope, id, CREATE, bad)).toHaveProperty(
+        "error",
+      );
+    expect(
+      await setToolGuidance(
+        { ...scope, role: "member" },
+        id,
+        CREATE,
+        "Only when asked",
+      ),
+    ).toHaveProperty("error");
+    expect(
+      await setToolGuidance(scope, id, "nope", "Only when asked"),
+    ).toHaveProperty("error");
+  });
+});
+
+describe("a sheet with the owner's own columns", () => {
+  test("the actions take their inputs from the columns, and re-attaching picks up changes", async () => {
+    const scope = await newScope("Owner");
+    const config = (columns: object[]) =>
+      JSON.stringify({ headerRow: 1, columns });
+    const column = (key: string, letter: string, extra: object = {}) => ({
+      key,
+      letter,
+      header: key,
+      description: key,
+      type: "text",
+      required: false,
+      ...extra,
+    });
+    const [connection] = await withOrg(scope.organizationId, (tx) =>
+      tx
+        .insert(integrations)
+        .values({
+          organizationId: scope.organizationId,
+          name: "Clinic sheet",
+          provider: "google_sheets",
+          connectionStatus: "connected",
+          providerAccountId: "google-account",
+          grantedScopes: ["https://www.googleapis.com/auth/spreadsheets"],
+          connectionSettings: {
+            spreadsheetId: "clinic-sheet-1",
+            sheetName: "Patients",
+            range: "A:B",
+            columnConfig: config([
+              column("patient_name", "A", { required: true }),
+            ]),
+          },
+          method: "GET",
+          url: "https://sheets.example.test",
+        })
+        .returning(),
+    );
+    const id = await agentWithEmptyTools(scope);
+    expect(await attachIntegration(scope, id, connection!.id)).toMatchObject({
+      added: true,
+    });
+    const rowOf = async (action: string) => {
+      const tool = (await getAgent(scope, id))!.spec!.tools.find(
+        (t) => t.action_id === action,
+      )!;
+      return (
+        tool.input_schema.properties as Record<
+          string,
+          { required: string[]; properties: object }
+        >
+      ).row!;
+    };
+    expect((await rowOf("append_lead")).required).toEqual(["patient_name"]);
+    expect((await rowOf("update_lead")).required).toEqual([]);
+
+    await withOrg(scope.organizationId, (tx) =>
+      tx.update(integrations).set({
+        connectionSettings: {
+          spreadsheetId: "clinic-sheet-1",
+          sheetName: "Patients",
+          range: "A:B",
+          columnConfig: config([
+            column("patient_name", "A"),
+            column("treatment", "B"),
+          ]),
+        },
+      }),
+    );
+    await attachIntegration(scope, id, connection!.id);
+    expect(Object.keys((await rowOf("append_lead")).properties).sort()).toEqual(
+      ["patient_name", "treatment"],
+    );
   });
 });

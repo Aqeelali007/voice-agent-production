@@ -1,6 +1,7 @@
 import type {
   AgentSpec,
   CallLimit,
+  Conversation,
   Handoff,
   Speech,
 } from "@voice/agent-config";
@@ -87,6 +88,8 @@ export function switchVoice(
     provider: next.provider,
     voice_id: next.voice_id,
     speed,
+    ...(current.ambience && { ambience: current.ambience }), // the background sound isn't the voice's
+    ...(current.polish && { polish: true }), // nor is the voice filter
     ...(can.pitch && current.pitch !== undefined && { pitch: current.pitch }),
     ...(can.expressiveness &&
       current.expressiveness !== undefined && {
@@ -101,6 +104,7 @@ export type VoiceSettings = {
   speech: Speech;
   callLimit: CallLimit | null;
   handoff: Handoff;
+  conversation: Conversation;
 };
 
 /** The settings as the server takes them; speech only the parts the Voice tab edits. */
@@ -110,6 +114,7 @@ const sent = ({
   speech,
   callLimit,
   handoff,
+  conversation,
 }: VoiceSettings) => ({
   languages,
   voice,
@@ -126,11 +131,12 @@ const sent = ({
     team: handoff.team?.trim() || undefined,
     destination: handoff.destination?.trim() || undefined,
   },
+  conversation,
 });
 
 const PARTS = {
   voice: ["languages", "voice", "speech"],
-  calls: ["call_limit", "handoff"],
+  calls: ["call_limit", "handoff", "conversation"],
 } as const;
 
 /**

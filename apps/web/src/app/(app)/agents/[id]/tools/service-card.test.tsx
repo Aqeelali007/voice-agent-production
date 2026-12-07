@@ -8,6 +8,7 @@ import { ServiceCard } from "./service-card";
 vi.mock("./actions", () => ({
   attachServiceAction: vi.fn(),
   setServiceActionsAction: vi.fn(),
+  setToolRoleAction: vi.fn(),
 }));
 
 const AGENT = "11111111-1111-4111-8111-111111111111";
@@ -21,6 +22,9 @@ const service = (over: Partial<AgentService> = {}): AgentService => ({
   ready: true,
   capabilities: [
     {
+      toolId: "t1",
+      role: "request" as const,
+      roleSet: false,
       actionId: "check_availability",
       label: "Check availability",
       description: "Look for conflicts.",
@@ -29,6 +33,9 @@ const service = (over: Partial<AgentService> = {}): AgentService => ({
       enabled: true,
     },
     {
+      toolId: "t2",
+      role: "request" as const,
+      roleSet: false,
       actionId: "cancel_event",
       label: "Cancel appointment",
       description: "Cancel one.",
@@ -50,6 +57,9 @@ describe("ServiceCard", () => {
     expect(html).toContain("asks the caller to confirm");
     expect(html.match(/type="checkbox"/g)).toHaveLength(2);
     expect(html).not.toContain("Add to this agent");
+    expect(html.match(/When should the agent use this\?/g)).toHaveLength(2);
+    expect(html).toContain("Automatically after the call");
+    expect(html).toContain("Usual choice"); // nothing chosen yet: the default shows
   });
 
   test("a service that isn't connected offers Connect for this agent, with no toggles", () => {

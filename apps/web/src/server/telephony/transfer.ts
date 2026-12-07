@@ -1,8 +1,9 @@
 import { eq } from "drizzle-orm";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 
 import { agents, agentVersions, calls, phoneNumbers } from "@/db/schema";
 import { runtimePublicWsUrl } from "@/env";
+import { summarize } from "@/server/calls/calls";
 import { fail } from "@/server/runtime/http";
 import { phoneSessionToken, type Session } from "@/server/runtime/session";
 import { FORBIDDEN, verifiedCall, xml } from "@/server/telephony/inbound";
@@ -356,6 +357,39 @@ async function backToAgent(
 async function settle(
   org: string,
   id: string,
+  outcome: Parameters<typeof settleRecord>[2],
+) {
+  const result = await settleRecord(org, id, outcome);
+  const user = result && (result.userId ?? result.createdBy);
+  // The call is final for the business once the transfer is answered or failed for good (not while the caller
+  // goes back to the agent, whose own report does it): its record actions run now, once.
+  if (result && user && !result.over && !result.resumedNow) {
+    const session: Session = {
+      sid: id,
+      org,
+      user,
+      agent: result.agentId,
+      version: result.versionId,
+      exp: Math.floor(Date.now() / 1000) + 600,
+      channel: "phone",
+      call: id,
+    };
+    const run = () =>
+      summarize(session, { recordsOnly: true }).catch(() =>
+        console.warn(`call ${id}: record actions after the transfer failed`),
+      );
+    try {
+      after(run);
+    } catch {
+      void run(); // outside a request (tests): just start it
+    }
+  }
+  return result;
+}
+
+async function settleRecord(
+  org: string,
+  id: string,
   outcome:
     | { state: "answered"; over?: boolean } // over: the person's call has ended
     | { state: "failed"; reason: string; resume: boolean },
@@ -416,6 +450,7 @@ async function settle(
         .where(eq(calls.id, id));
     return {
       resumedNow,
+      over: outcome.state === "answered" && Boolean(outcome.over),
       userId: row.userId,
       createdBy: row.createdBy,
       agentId: row.agentId,

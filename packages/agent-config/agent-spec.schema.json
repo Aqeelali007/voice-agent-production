@@ -147,6 +147,34 @@
           "type": "number",
           "minimum": 0.01,
           "maximum": 1
+        },
+        "ambience": {
+          "type": "object",
+          "properties": {
+            "sound": {
+              "type": "string",
+              "enum": [
+                "call_center",
+                "general_store",
+                "hotel",
+                "office",
+                "quiet"
+              ]
+            },
+            "volume": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "sound",
+            "volume"
+          ],
+          "additionalProperties": false
+        },
+        "polish": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -326,6 +354,26 @@
         "max_wait_secs",
         "fallback",
         "callback_allowed"
+      ],
+      "additionalProperties": false
+    },
+    "conversation": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "guided",
+            "open"
+          ]
+        },
+        "end_uninterested": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mode",
+        "end_uninterested"
       ],
       "additionalProperties": false
     },
@@ -619,6 +667,14 @@
               "low",
               "medium",
               "high"
+            ]
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "request",
+              "offer",
+              "record"
             ]
           }
         },

@@ -22,6 +22,16 @@ import {
   googleSheetsConnectionSettingsAreValid,
   missingRequiredSheetFields,
 } from "@/server/integrations/providers/google-sheets";
+import {
+  cleanLabel,
+  COLUMN_TYPES,
+  type ColumnConfig,
+  keyFromHeader,
+  letterNumber,
+  MAX_COLUMNS,
+  parseColumnConfig,
+} from "@/server/integrations/providers/google-sheets-columns";
+import { parseSpreadsheetRef } from "@/server/integrations/providers/google-sheets-setup";
 import { type OrgScope, withOrg } from "@/server/tenancy";
 import { canManage } from "@/server/workspace";
 
@@ -47,6 +57,33 @@ const SheetsInput = z.strictObject({
   sheetName: z.string().trim().min(1, "Enter the sheet name.").max(300),
   range: z.string().trim().max(500).optional(),
   mapping: z.partialRecord(z.enum(SHEET_LEAD_FIELDS), z.string().trim().max(3)),
+});
+
+// The owner's own sheet: a link (or ID), a tab, the header row and one entry per column to fill.
+const SheetsColumnsInput = z.strictObject({
+  spreadsheetId: z
+    .string()
+    .trim()
+    .min(1, "Paste the spreadsheet's link.")
+    .max(1000),
+  sheetName: z.string().trim().min(1, "Choose the sheet (tab).").max(300),
+  headerRow: z.number().int().min(1).max(1000),
+  columns: z
+    .array(
+      z.strictObject({
+        letter: z
+          .string()
+          .trim()
+          .toUpperCase()
+          .regex(/^[A-Z]{1,3}$/),
+        header: z.string().max(200),
+        description: z.string().max(400),
+        type: z.enum(COLUMN_TYPES),
+        required: z.boolean(),
+        callerPhone: z.boolean().optional(),
+      }),
+    )
+    .max(MAX_COLUMNS),
 });
 
 const MANAGERS_ONLY = "Only the workspace's owners and admins can change this.";
@@ -281,6 +318,76 @@ export async function saveConnectionSettings(
           : {}),
       };
     } else if (row.provider === "google_sheets") {
+      const dynamic = SheetsColumnsInput.safeParse(input);
+      if (dynamic.success) {
+        const spreadsheetId = parseSpreadsheetRef(dynamic.data.spreadsheetId);
+        if (!spreadsheetId)
+          return { error: "Paste the spreadsheet's link (or its ID)." };
+        const before = parseColumnConfig(row.settings.columnConfig);
+        const taken = new Set<string>();
+        const picked = dynamic.data.columns.filter((c) =>
+          cleanLabel(c.header, 80),
+        );
+        const columns: ColumnConfig["columns"] = picked.map((c) => {
+          const header = cleanLabel(c.header, 80);
+          // A column that is unchanged keeps its key, so agents already set up keep working.
+          const same = before?.columns.find(
+            (old) =>
+              old.letter === c.letter.toUpperCase() && old.header === header,
+          );
+          const key =
+            same && !taken.has(same.key)
+              ? (taken.add(same.key), same.key)
+              : keyFromHeader(header, c.letter, taken);
+          return {
+            key,
+            letter: c.letter.toUpperCase(),
+            header,
+            description: cleanLabel(c.description, 200) || header,
+            type: c.type,
+            required: c.required,
+            ...(c.callerPhone ? { callerPhone: true } : {}),
+          };
+        });
+        const config = { headerRow: dynamic.data.headerRow, columns };
+        const last = Math.max(0, ...columns.map((c) => letterNumber(c.letter)));
+        const { columnMapping: _old, ...kept } = row.settings;
+        void _old;
+        next = {
+          ...kept,
+          spreadsheetId,
+          sheetName: dynamic.data.sheetName,
+          range: `A:${columnLetter(last)}`,
+          columnConfig: JSON.stringify(config),
+        };
+        if (!columns.length)
+          return { error: "Choose at least one column for the agent to fill." };
+        if (columns.some((c) => c.callerPhone && c.type !== "phone"))
+          return {
+            error: "The caller's phone column must have the type Phone.",
+          };
+        if (
+          columns.filter((c) => c.callerPhone).length > 1 ||
+          !googleSheetsConnectionSettingsAreValid(next)
+        )
+          return {
+            error:
+              "Check the columns: each column letter once, and only one caller's phone number.",
+          };
+        await tx
+          .update(integrations)
+          .set({ connectionSettings: next, updatedAt: new Date() })
+          .where(eq(integrations.id, integrationId));
+        await audit(
+          tx,
+          scope,
+          "integration.configured",
+          integrationId,
+          { provider: row.provider },
+          "integration",
+        );
+        return { saved: true as const };
+      }
       const parsed = SheetsInput.safeParse(input);
       if (!parsed.success)
         return { error: parsed.error.issues[0]?.message ?? "Check the form." };
@@ -324,6 +431,13 @@ export async function saveConnectionSettings(
     );
     return { saved: true as const };
   });
+}
+
+function columnLetter(n: number) {
+  let out = "";
+  for (; n > 0; n = Math.floor((n - 1) / 26))
+    out = String.fromCharCode(65 + ((n - 1) % 26)) + out;
+  return out || "A";
 }
 
 /** Stops all future execution at once; history and the row stay. */

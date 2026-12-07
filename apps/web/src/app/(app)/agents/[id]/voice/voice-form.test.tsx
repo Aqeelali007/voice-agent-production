@@ -7,6 +7,7 @@ import {
   applyCallbackAllowed,
   applyFallback,
   CallLimitSection,
+  ConversationSection,
   HandoffSection,
 } from "./call-settings";
 import {
@@ -35,6 +36,42 @@ const languages: Parameters<typeof normalizeLanguages>[0] = {
 };
 
 describe("voice settings presentation", () => {
+  test("offers background sounds, with volume only once one is chosen", () => {
+    const html = (ambience?: { sound: "hotel"; volume: number }) =>
+      renderToStaticMarkup(
+        <VoiceForm
+          agentId="agent-1"
+          part="voice"
+          languages={languages}
+          voice={{ ...voice, ambience }}
+          voices={[]}
+          timeZones={["UTC"]}
+        />,
+      );
+    expect(html()).toContain("Background sound");
+    expect(html()).not.toContain("Recommended: 45%");
+    const chosen = html({ sound: "hotel", volume: 0.45 });
+    expect(chosen).toContain("Recommended: 45%");
+    expect(chosen).toContain("45%");
+  });
+
+  test("offers the voice filter, checked only when on", () => {
+    const html = (polish?: true) =>
+      renderToStaticMarkup(
+        <VoiceForm
+          agentId="agent-1"
+          part="voice"
+          languages={languages}
+          voice={{ ...voice, polish }}
+          voices={[]}
+          timeZones={["UTC"]}
+        />,
+      );
+    expect(html()).toContain("Voice filter");
+    expect(html()).not.toMatch(/id="voice-filter"[^>]*checked/);
+    expect(html(true)).toMatch(/id="voice-filter"[^>]*checked/);
+  });
+
   test("renders an operational section hierarchy and 320-safe wrapping", () => {
     const html = renderToStaticMarkup(
       <VoiceForm
@@ -86,6 +123,19 @@ describe("voice settings presentation", () => {
     expect(handoffHtml).toContain("When someone can take calls");
     expect(handoffHtml).toContain("flex-wrap");
     expect(handoffHtml).toContain("grid-cols-1");
+  });
+
+  test("shows the two conversation switches with their current values", () => {
+    const html = renderToStaticMarkup(
+      <ConversationSection
+        conversation={{ mode: "open", end_uninterested: false }}
+        onChange={() => {}}
+      />,
+    );
+    expect(html).toMatch(/id="flexible-conversation"[^>]*checked/);
+    expect(html).not.toMatch(/id="end-uninterested"[^>]*checked/);
+    expect(html).toContain("Flexible conversation (beta)");
+    expect(html).toContain("End calls with no interest");
   });
 
   test("validates incomplete pronunciations", () => {

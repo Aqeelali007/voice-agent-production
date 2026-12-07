@@ -8,6 +8,8 @@ import {
   connectTools,
   mapToolsToNative,
   setIntegrationActions,
+  setToolGuidance,
+  setToolRole,
 } from "@/server/agents/tools";
 import { requireOrg } from "@/server/tenancy";
 
@@ -92,4 +94,45 @@ export async function mapToolsAction(
   return "error" in result && result.error
     ? { error: result.error }
     : { mapped: result.mapped };
+}
+
+/** Saves the owner's own words for when the agent uses one action (owners and admins only). */
+export async function setToolGuidanceAction(
+  agentId: string,
+  toolId: string,
+  text: string,
+): Promise<{ error?: string }> {
+  const agent = Id.safeParse(agentId);
+  if (!agent.success || !toolId || typeof text !== "string")
+    return { error: "Not saved: write when the agent should use this." };
+  const result = await setToolGuidance(
+    await requireOrg(),
+    agent.data,
+    toolId,
+    text,
+  );
+  refresh();
+  return "error" in result && result.error ? { error: result.error } : {};
+}
+
+const Role = z.enum(["request", "offer", "record"]);
+
+/** Saves when the agent uses one action (in the draft; owners and admins only). */
+export async function setToolRoleAction(
+  agentId: string,
+  toolId: string,
+  role: string,
+): Promise<{ error?: string }> {
+  const agent = Id.safeParse(agentId);
+  const chosen = Role.safeParse(role);
+  if (!agent.success || !chosen.success || !toolId)
+    return { error: "Not saved: choose when the agent should use this." };
+  const result = await setToolRole(
+    await requireOrg(),
+    agent.data,
+    toolId,
+    chosen.data,
+  );
+  refresh();
+  return "error" in result && result.error ? { error: result.error } : {};
 }

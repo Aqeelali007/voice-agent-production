@@ -413,6 +413,16 @@ export async function endVoicelinkCall(request: Request) {
 
 const tenDigits = (e164: string) => /^\+91(\d{10})$/.exec(e164)?.[1];
 
+/** Whether the voice service answers at its public address (any reply below 500 will do). */
+async function runtimeAnswers() {
+  const url = runtimePublicWsUrl()?.replace(/^ws/, "http");
+  if (!url) return false;
+  const reply = await fetch(url, { signal: AbortSignal.timeout(5000) }).catch(
+    () => undefined,
+  );
+  return reply !== undefined && reply.status < 500;
+}
+
 /**
  * Places a call from the agent's VoiceLink number: the call's record and token first, then VoiceLink's `add_lead`
  * (which dials the person and streams to the runtime). A failure marks the call failed. Rules (managers only,
@@ -430,6 +440,13 @@ export async function placeVoicelinkCall(
   if (problem) return { error: problem };
   const limited = await overLimit("telephony.call", scope.userId);
   if (limited) return { error: limited };
+
+  // A dead tunnel would ring the person and cut them off on answer: say so instead of dialling.
+  if (!(await runtimeAnswers()))
+    return {
+      error:
+        "The voice service's public address (RUNTIME_PUBLIC_URL) isn't answering, so the call would cut as soon as it's answered. Start the tunnel or fix the address, restart the dashboard, then try again.",
+    };
 
   const org = scope.organizationId;
   const id = randomUUID();

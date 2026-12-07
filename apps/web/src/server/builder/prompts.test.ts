@@ -39,11 +39,10 @@ describe("the script style", () => {
   });
 
   test.each([
-    "Telugu is Telglish and Hindi is Hinglish",
-    "mixed with everyday English in the same sentence",
+    "is spoken the everyday way, mixed with common English words in the same sentence",
     "write Telugu and Hindi words in their own script, and English words in English letters",
     "Never write Telugu or Hindi words in English letters",
-    "simple spoken Indian English, with no other language mixed in",
+    "simple spoken Indian English with contractions (I'm, don't, can't), with no other language mixed in",
     "sound like a friendly local person on the phone",
     "Short sentences, one idea each, one question at a time",
     "Never stiff, formal or like reading a script",
@@ -176,10 +175,12 @@ describe("the caller's phone number in the designer prompts", () => {
 
 describe("write actions in the designer prompts", () => {
   test.each([GENERATE_PROMPT, DESIGN_PROMPT])(
-    "confirm once, then write directly, and claim success only if the tool succeeded",
+    "no confirmation step, the system asks for the yes, and success is claimed only if the tool succeeded",
     (prompt) => {
-      expect(prompt).toContain("read them back briefly and ask for a yes");
-      expect(prompt).toContain("goes directly to the write tool step");
+      expect(prompt).toContain("Never add a separate confirmation step");
+      expect(prompt).toContain("the system reads the details back");
+      expect(prompt).not.toContain("goes directly to the write tool step");
+      expect(prompt).not.toContain("- confirmation:");
       expect(prompt).toContain("only if the tool succeeds");
       expect(prompt).toContain("offer the open times the tool returns");
     },

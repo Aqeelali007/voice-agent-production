@@ -245,6 +245,8 @@ export async function closeStaleCall(
   organizationId: string,
   id: string,
   now = new Date(),
+  /** Close it this long after its connection, with this reason (a call past its own limit: calls.ts closeLostCalls). */
+  lost?: { afterMs: number; reason: string },
 ) {
   return withOrg(organizationId, async (tx) => {
     const [call] = await tx
@@ -263,7 +265,7 @@ export async function closeStaleCall(
       !call ||
       call.status !== "in_progress" ||
       from === undefined ||
-      from > now.getTime() - STALE_CALL_MS
+      from > now.getTime() - (lost?.afterMs ?? STALE_CALL_MS)
     )
       return false;
     const transfer = call.transfer as TransferRecord | null;
@@ -283,6 +285,7 @@ export async function closeStaleCall(
         status: "ended",
         endedAt: aliveUntil,
         failureReason:
+          lost?.reason ??
           "Closed by the daily check: Vobiz never told us the call hung up. Charged only for the time we know it lasted.",
       })
       .where(eq(calls.id, id));

@@ -27,6 +27,7 @@ from voice.prompts import (
     DATE_RULE,
     DEFAULT_LINES,
     FACTS_LEFT_OUT,
+    FILLERS,
     FORWARD_RULE,
     HANDOFF_ASKED,
     HANDOFF_OPEN,
@@ -35,8 +36,13 @@ from voice.prompts import (
     HANDOFF_UNAVAILABLE,
     HONORIFIC_RULE,
     LANGUAGE_NAMES,
+    MUST_DO,
+    MUST_DO_EMOTION,
+    MUST_DO_LANGUAGE,
     NO_FACTS,
     NO_INVENTED_OUTCOME_RULE,
+    NOTHING_DONE,
+    OPEN_NOW,
     OPENINGS_RULE,
     PROMPT_RULES,
     RECOVERY_RULES,
@@ -55,8 +61,9 @@ from voice.prompts import (
     TRANSFER_FAILED,
     TRANSFER_FAILED_RULE,
     UNCLEAR_MARK,
+    WAITING_FOR_YES,
 )
-from voice.spec import AgentSpec, WorkflowEdge, WorkflowNode
+from voice.spec import AgentSpec, WorkflowEdge, WorkflowNode, tool_role
 from voice.vocabulary import english_terms_rule
 
 Message = dict[str, Any]
@@ -69,6 +76,9 @@ NOT_IN_NOTE = str.maketrans("", "", '“”"[]')  # dropped from the caller's wo
 TRUNCATION_MARKER = "[truncated]"
 TRUNCATED_ARGUMENTS = json.dumps({"truncated": TRUNCATION_MARKER})  # still a JSON object
 
+
+# The one conversation step of an open-mode call (voice/flow.py): code-built, not in the workflow.
+OPEN_NODE = WorkflowNode(id="conversation", type="user_input", name="Conversation")
 
 READ_ACTIONS = {"check_availability", "find_free_slots", "list_events"}
 
@@ -154,17 +164,25 @@ def build_system_prompt(
     tool_pending: str | None = None,
     limit: int | None = None,
     now: datetime | None = None,
+    actions: Sequence[tuple[str, bool]] = (),
+    waiting: str | None = None,
+    offers: Sequence[tuple[str, str]] = (),
+    emotions: bool = False,
 ) -> str:
     """`openings` is about the reply to come: how the agent's last replies began. `clarity`
     ("partial", "repeat" or "stuck") notes a turn the speech-to-text was unsure of: `heard` is its words,
     each with whether it was unclear, `unclear_turns` how many turns in a row were hardly heard. `handoff`
     is whether a person can be offered now (voice/handoff.py, Status); `time_left`, seconds before the
-    call's time limit, asks this reply to warn the caller; `tool_outcome`, to tell the caller what an action
+    call's time limit, asks this reply to warn the caller; `actions` are the writes done this call (a line,
+    whether it worked) and `waiting` the one asked of the caller but not yet done (the call record), `offers`
+    the open-mode extras offered or done (name, status); `emotions`, whether the voice's provider turns our
+    emotion markers into its own tags (voice/tts.py), so the Must do section asks for them;
+    `tool_outcome`, to tell the caller what an action
     just did; `transfer_failed`, to tell the caller a transfer
     didn't go through (a phone call back from one, voice/flow.py resumed_node). To keep the prompt within
     `limit` characters, whole facts are left out, the last first; everything else is always there in full."""
     # Fixed order: rules, AI disclosure, role (or the saved prompt), how you talk, facts, handover, a person,
-    # this step, what's collected, this reply.
+    # this step, what's collected, this reply, then Must do last, closest to generation.
     agent, person = spec.agent, spec.personality
     if spec.prompt:
         role = f"## Your role and instructions\n<instructions>\n{spec.prompt}\n</instructions>"
@@ -194,14 +212,17 @@ def build_system_prompt(
     if spec.escalation_rules:
         sections.append("## When to hand over\n" + _bullets(_rule(r, handoff) for r in spec.escalation_rules))
     sections.append("## A person\n" + _bullets(handoff_rules(spec, handoff)))
-    if tools := assigned_tools(spec, node):
+    open_ = node.id == OPEN_NODE.id
+    tools = [
+        t for t in assigned_tools(spec, None if open_ else node) if not open_ or tool_role(t) != "record"
+    ]
+    if tools:
         sections.append("## Your tools\n" + TOOLS_RULE + "\n" + _bullets(_tool_line(t) for t in tools))
     sections.append("## Date and time\n" + _date_line(spec, now))
-    sections.append("## Now\n" + step_task(spec, node, handoff, language))
-    if collected:
-        sections.append(
-            "## The caller has given\n" + _bullets(f"{name}: {value}" for name, value in collected.items())
-        )
+    sections.append("## Now\n" + (OPEN_NOW if open_ else step_task(spec, node, handoff, language)))
+    if open_:
+        sections.append("## Tasks\n" + _bullets(open_tasks(spec, language)))
+    sections.append("## This call so far\n" + _record(collected, actions, waiting, offers))
     reply = [
         *([OPENINGS_RULE.format(openings=", ".join(f"“{o}”" for o in openings))] if openings else []),
         *([_clarity_note(spec, node, heard, clarity, unclear_turns, handoff)] if clarity else []),
@@ -212,9 +233,104 @@ def build_system_prompt(
     ]
     if reply:
         sections.append("## This reply\n" + _bullets(reply))
+    sections.append("## Must do\n" + must_do(language, emotions))
     before, after = "\n\n".join(before_facts), "\n\n" + "\n\n".join(sections)
     facts_limit = None if limit is None else limit - len(before) - len(after)
     return before + _facts(facts, bool(spec.knowledge_sources), facts_limit) + after
+
+
+def must_do(language: str, emotions: bool) -> str:
+    """The numbered rules that close the system prompt (voice/prompts.py, MUST_DO)."""
+    name = LANGUAGE_NAMES[language]
+    fillers = FILLERS.get(language, FILLERS["other"])
+    rules = [
+        MUST_DO_LANGUAGE.get(language, MUST_DO_LANGUAGE["other"]),
+        *MUST_DO,
+        *([MUST_DO_EMOTION] if emotions else []),
+    ]
+    return "\n".join(
+        f"{i}. {r.replace('{language}', name).replace('{fillers}', fillers)}" for i, r in enumerate(rules, 1)
+    )
+
+
+def _record(
+    collected: dict[str, Any],
+    actions: Sequence[tuple[str, bool]],
+    waiting: str | None,
+    offers: Sequence[tuple[str, str]] = (),
+) -> str:
+    """What the call has gathered and done, in every mode: the model never claims beyond it."""
+    lines = []
+    if collected:
+        given = _bullets(f"{name}: {value}" for name, value in collected.items())
+        lines += ["Details the caller gave:", given]
+    if actions:
+        lines += ["Actions done:", _bullets(f"{line} ({'ok' if ok else 'failed'})" for line, ok in actions)]
+    if not any(ok for _, ok in actions):
+        lines.append(NOTHING_DONE)
+    lines += [f"Done: {n}" if st == "done" else f"Offered: {n} ({st})" for n, st in offers]
+    if waiting:
+        lines.append(WAITING_FOR_YES.format(action=waiting))
+    return "\n".join(lines)
+
+
+def open_tasks(spec: AgentSpec, language: str) -> list[str]:
+    """Open mode: the workflow as guidance, a line a step. A tool step says what leads up to it and what it
+    needs; the others, how they go."""
+    tasks = []
+    closing = False
+    for node in spec.workflow.nodes:
+        tool = spec.usable_tool(node.tool or "") if node.type in USES_TOOL else None
+        if tool and tool_role(tool) == "record":
+            continue  # the web app runs it after the call: never mentioned
+        if tool:
+            lead = " > ".join(_gist(step) for step in [*_leading(spec, node), node])
+            tasks.append(f"{lead}: then {f'run_{tool.id}'[:64]}. Needs: {_needs(tool)}.")
+        elif node.type in COLLECTS and node.fields:
+            tasks.append(f"{_gist(node)}: get {', '.join(f.name for f in node.fields)}.")
+        elif node.type == "knowledge_retrieval":
+            tasks.append(f"{node.name}: call search_knowledge, then answer from it.")
+        elif node.type == "human_handoff":
+            tasks.append(f"{node.name}: offer a person as under A person.")
+        elif node.type == "call_ending":
+            closing = True
+            tasks.append(_closing(node.name, node.say, language))
+    return tasks if closing else [*tasks, _closing("Closing", None, language)]
+
+
+def _closing(name: str, say: str | None, language: str) -> str:
+    line = say or DEFAULT_LINES["call_ending"][language]
+    return (
+        f"{name}: once the caller is done, say your closing in {LANGUAGE_NAMES[language]}"
+        f" (like “{line}”), then call end_call."
+    )
+
+
+def _gist(node: WorkflowNode) -> str:
+    text = node.instructions or node.purpose
+    return f"{node.name} ({text[:100]})" if text else node.name
+
+
+def _leading(spec: AgentSpec, node: WorkflowNode) -> list[WorkflowNode]:
+    """Up to three steps leading to `node` (the first way in each time), the greeting and start excluded."""
+    chain, seen = [], {node.id}
+    while len(chain) < 3 and (
+        edge := next(
+            (
+                e
+                for e in spec.workflow.edges
+                if e.target == node.id and e.kind in ("next", "branch") and e.source not in seen
+            ),
+            None,
+        )
+    ):
+        node = spec.node(edge.source)
+        seen.add(node.id)
+        if node.type in ("call_start", "greeting"):
+            break
+        if node.type != "confirmation":  # open mode confirms once, by code (voice/flow.py _run)
+            chain.insert(0, node)
+    return chain
 
 
 def _date_line(spec: AgentSpec, now: datetime | None) -> str:
@@ -238,7 +354,7 @@ def _date_line(spec: AgentSpec, now: datetime | None) -> str:
 
 
 def _pending_rule(spec: AgentSpec, tool_id: str) -> str:
-    if not spec.tool(tool_id):
+    if not spec.usable_tool(tool_id):
         return TOOL_MISSING_RULE
     return TOOL_PENDING_RULE.format(function=f"run_{tool_id}"[:64])
 
@@ -331,6 +447,12 @@ def language_rules(spec: AgentSpec, current: str, chosen: bool = False) -> list[
         )
     if others and policy.allow_switching:
         rules.append(f"If the caller switches to or asks for {' or '.join(others)}, call set_language first.")
+    if others and (policy.auto_detect or policy.allow_switching):
+        # A real call (2026-12-07): "हॅलो." (hello, in Hindi script) switched an English call to Hindi.
+        rules.append(
+            "Switch only on a real sentence in the other language or a request for it: never on a greeting, "
+            "a name, yes or no, okay, or an English word written in another script (हॅलो, ఓకే)."
+        )
     elif others:
         rules.append(
             f"Once the call has started, stay in {LANGUAGE_NAMES[current]} even if the caller switches."
@@ -367,7 +489,7 @@ def step_task(spec: AgentSpec, node: WorkflowNode, handoff: str = "off", languag
             f"- {f.name} ({f.type}{', needed' if f.required else ''}): {f.description}" for f in node.fields
         ]
         lines.append("Then call save_details with what the caller said. Never make up a value.")
-    if node.type in USES_TOOL and (tool := spec.tool(node.tool or "")):
+    if node.type in USES_TOOL and (tool := spec.usable_tool(node.tool or "")):
         lines.append(
             f"Call run_{tool.id} now ({tool.description}) with the caller's details. Never make up a value; "
             "if one is missing, ask for it first."

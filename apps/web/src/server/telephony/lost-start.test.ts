@@ -26,7 +26,7 @@ import {
   creditBalance,
   spendCredits,
 } from "@/server/billing/credits";
-import { endCall, startCall } from "@/server/calls/calls";
+import { closeLostCalls, endCall, startCall } from "@/server/calls/calls";
 import { startingOrganization } from "@/server/organizations";
 import {
   createSessionToken,
@@ -419,6 +419,37 @@ describe("a lost start report, one session", () => {
     });
     expect(await charged(call.scope)).toEqual([2]);
     expect((await rowOf(call.scope, call.id)).connectedAt).toEqual(connectedAt);
+  });
+
+  test("a connected call past its limit is closed as Connection lost and charged once, for the known time only", async () => {
+    const call = await incoming();
+    await withOrg(call.scope.organizationId, (tx) =>
+      tx
+        .update(calls)
+        .set({
+          connectedAt: new Date(),
+          endedAt: new Date(Date.now() + 90_000),
+          events: [{ type: "heard", text: "Hello?" }], // saved as the call ran
+        })
+        .where(eq(calls.id, call.id)),
+    );
+    wait(256 * 60);
+    await closeLostCalls(call.scope.organizationId);
+    await closeLostCalls(call.scope.organizationId); // again: nothing more
+    const closed = await rowOf(call.scope, call.id);
+    expect(closed).toMatchObject({
+      status: "ended",
+      failureReason: "Connection lost",
+    });
+    expect(await charged(call.scope)).toEqual([2]);
+  });
+
+  test("a phone call that never connected is not closed or charged by the lost-call check", async () => {
+    const call = await incoming();
+    wait(256 * 60);
+    await closeLostCalls(call.scope.organizationId);
+    expect((await rowOf(call.scope, call.id)).status).toBe("in_progress");
+    expect(await charged(call.scope)).toEqual([]);
   });
 
   test("two reports, or a report and a hang-up, at the same time: charged once", async () => {

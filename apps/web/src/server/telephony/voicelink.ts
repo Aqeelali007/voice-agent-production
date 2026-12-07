@@ -399,6 +399,10 @@ export async function purchaseDid(didId: string, addChannel = true) {
   });
   if (confirm?.ok) return { ok: true as const, orderId: lock.orderId };
   warn("confirm", confirm);
+  const why = reasonsIn(confirm?.json);
+  console.warn(
+    `VoiceLink confirm refused: ${refusalOf({ ...(why.message ? { message: why.message } : {}), ...why.errors }, undefined)}. Channel added to this order: ${addChannel}.`,
+  );
   const definite =
     confirm !== undefined &&
     confirm.status >= 400 &&

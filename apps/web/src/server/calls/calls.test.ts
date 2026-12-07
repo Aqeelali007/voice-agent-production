@@ -6,21 +6,22 @@ import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { PATCH, POST } from "@/app/api/runtime/call/route";
+import { PATCH, POST, PUT } from "@/app/api/runtime/call/route";
 import { db } from "@/db";
-import { agents, agentVersions, users } from "@/db/schema";
+import { agents, agentVersions, calls, users } from "@/db/schema";
 import { createAgent } from "@/server/agents/agents";
 import {
   CallEnd,
   callResult,
   endCall,
   getCall,
+  saveProgress,
   listCalls,
   startCall,
   summarize,
 } from "@/server/calls/calls";
 import { startingOrganization } from "@/server/organizations";
-import type { Session } from "@/server/runtime/session";
+import { createSessionToken, type Session } from "@/server/runtime/session";
 import { type OrgScope, withOrg } from "@/server/tenancy";
 
 // The voice runtime's reports are simulated by calling what /api/runtime/call calls; the summary's model
@@ -256,7 +257,6 @@ describe("call history", () => {
 
   test("how a call went, in words", () => {
     const at = new Date();
-    const long = new Date(Date.now() - 3 * 60 * 60 * 1000);
     const result = (
       status: "in_progress" | "ended" | "failed",
       outcome: "ended" | "handoff" | "time_limit" | null,
@@ -267,7 +267,17 @@ describe("call history", () => {
     expect(result("ended", null)).toBe("Caller left");
     expect(result("failed", null)).toBe("Failed");
     expect(result("in_progress", null)).toBe("In progress");
-    expect(result("in_progress", null, long)).toBe("Didn't report its end");
+    const closed = (failureReason: string) =>
+      callResult({
+        status: "ended",
+        outcome: null,
+        startedAt: at,
+        failureReason,
+      });
+    expect(closed("Connection lost")).toBe(
+      "Connection lost: saved up to where it dropped",
+    );
+    expect(closed("Didn't connect")).toBe("Didn't connect");
   });
 
   test("a call ended by its time limit keeps that reason, its handoff summary and events, and filters by it", async () => {
@@ -312,5 +322,99 @@ describe("call history", () => {
       });
     expect((await POST(request("POST"))).status).toBe(401);
     expect((await PATCH(request("PATCH"))).status).toBe(401);
+  });
+
+  describe("transcripts survive abrupt endings", () => {
+    const progress = (n: number) => ({
+      language: "te-IN",
+      collected: { phone: "1" },
+      events: EVENTS.slice(0, n),
+    });
+    const ago = (ms: number) => new Date(Date.now() - ms);
+    const backdate = (scope: OrgScope, id: string, ms: number) =>
+      withOrg(scope.organizationId, (tx) =>
+        tx
+          .update(calls)
+          .set({ startedAt: ago(ms) })
+          .where(eq(calls.id, id)),
+      );
+
+    test("progress replaces the last save while in progress, never touches status, and the end report wins", async () => {
+      const { scope, session } = await callSession();
+      expect(await saveProgress(session, progress(3))).toBe(false); // no row yet
+      await startCall(session, { mode: "voice" });
+      expect(await saveProgress(session, progress(3))).toBe(true);
+      expect(await saveProgress(session, progress(5))).toBe(true); // replaces
+      let call = await getCall(scope, session.sid);
+      expect(call).toMatchObject({
+        status: "in_progress",
+        outcome: null,
+        endedAt: null,
+        events: EVENTS.slice(0, 5),
+        language: "te-IN",
+      });
+      expect(await endCall(session, END)).toBe(true); // a progress save isn't an end report
+      call = await getCall(scope, session.sid);
+      expect(call).toMatchObject({ status: "ended", events: EVENTS });
+      expect(await saveProgress(session, progress(1))).toBe(false); // too late
+      expect((await getCall(scope, session.sid))!.events).toEqual(EVENTS);
+    });
+
+    test("the route checks the body and the session", async () => {
+      const { session } = await callSession();
+      await startCall(session, { mode: "voice" });
+      const put = (body: unknown, token = true) =>
+        PUT(
+          new NextRequest("http://localhost/api/runtime/call", {
+            method: "PUT",
+            body: JSON.stringify(body),
+            headers: token
+              ? { authorization: `Bearer ${createSessionToken(session)}` }
+              : {},
+          }),
+        );
+      expect((await put(progress(2), false)).status).toBe(401);
+      expect((await put({ events: "x" })).status).toBe(400);
+      expect((await put(progress(2))).status).toBe(200);
+      await endCall(session, END);
+      expect((await put(progress(2))).status).toBe(409);
+    });
+
+    test("a call lost mid-way is closed as Connection lost with its saved transcript", async () => {
+      const { scope, session } = await callSession();
+      await startCall(session, { mode: "voice" });
+      await saveProgress(session, progress(4));
+      await backdate(scope, session.sid, 10 * 60 * 1000);
+      const [early] = await listCalls(scope);
+      expect(early!.status).toBe("in_progress"); // within its limit
+      await backdate(scope, session.sid, 24 * 60 * 60 * 1000);
+      const [lost] = await listCalls(scope);
+      expect(lost).toMatchObject({ status: "ended", outcome: null });
+      expect(callResult(lost!)).toBe(
+        "Connection lost: saved up to where it dropped",
+      );
+      expect((await getCall(scope, session.sid))!.events).toEqual(
+        EVENTS.slice(0, 4),
+      );
+    });
+
+    test("a call that never connected closes as Didn't connect after a few minutes", async () => {
+      const { scope, session } = await callSession();
+      await startCall(session, { mode: "voice" });
+      await backdate(scope, session.sid, 2 * 60 * 1000);
+      expect((await listCalls(scope))[0]!.status).toBe("in_progress");
+      await backdate(scope, session.sid, 6 * 60 * 1000);
+      const call = await getCall(scope, session.sid);
+      expect(call).toMatchObject({ status: "ended", outcome: null });
+      expect(callResult(call!)).toBe("Didn't connect");
+    });
+
+    test("a call with a transcript is not called never-connected", async () => {
+      const { scope, session } = await callSession();
+      await startCall(session, { mode: "voice" });
+      await saveProgress(session, progress(2));
+      await backdate(scope, session.sid, 6 * 60 * 1000);
+      expect((await getCall(scope, session.sid))!.status).toBe("in_progress");
+    });
   });
 });

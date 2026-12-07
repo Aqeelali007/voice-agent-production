@@ -2,8 +2,6 @@
 and clarity; voice/pipeline.py, ContextBuilder). Transcripts are simulated in each STT's own result shape
 (Pipecat 1.15); no network is used."""
 
-import math
-
 import pytest
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
@@ -38,17 +36,6 @@ def soniox(*words):
             text = (" " if i and not j else "") + piece
             tokens.append({"text": text, "confidence": confidence, "is_final": True, "language": "en"})
     return tokens
-
-
-def scribe(*words):
-    """Scribe's committed_transcript_with_timestamps message (include_timestamps): words, spacing between
-    them, each word with its log probability."""
-    items = []
-    for i, (word, confidence) in enumerate(words):
-        if i:
-            items.append({"text": " ", "type": "spacing", "logprob": 0.0})
-        items.append({"text": word, "type": "word", "logprob": math.log(confidence)})
-    return {"message_type": "committed_transcript_with_timestamps", "text": "", "words": items}
 
 
 def final(text, result=None):
@@ -117,9 +104,8 @@ async def run_again(llm):
 # --- confidence where the STT gives it, and only there ---
 
 
-@pytest.mark.parametrize("shape", [soniox, scribe])
-def test_confidence_is_read_per_word_from_soniox_tokens_and_scribe_logprobs(shape):
-    words = heard_words(heard(BUDGET, shape))
+def test_confidence_is_read_per_word_from_soniox_tokens():
+    words = heard_words(heard(BUDGET, soniox))
     assert [w for w, _ in words] == [w for w, _ in BUDGET]
     assert [round(c, 2) for _, c in words] == [c for _, c in BUDGET]
 
@@ -156,26 +142,16 @@ def test_soniox_pieces_make_words_and_only_word_characters_carry_confidence(piec
     assert heard_words(final("", tokens(*pieces))) == words
 
 
-def scribe_words(*items):
-    return {"message_type": "committed_transcript_with_timestamps", "text": "", "words": list(items)}
-
-
-def test_scribe_skips_audio_events_and_caps_a_positive_logprob():
-    result = scribe_words(
-        {"text": "(laughs)", "type": "audio_event", "logprob": -9.0},
-        {"text": "hi", "type": "word", "logprob": 0.2},
-    )
-    assert heard_words(final("hi", result)) == [("hi", 1.0)]
-
-
 @pytest.mark.parametrize(
     "result",
     [
         None,  # Sonex: its finals carry text only
-        {"message_type": "committed_transcript", "text": "my budget"},  # Scribe without timestamps
-        {"message_type": "committed_transcript_with_timestamps", "words": None},
-        scribe_words({"text": "my", "type": "word"}),  # a word without a logprob
-        scribe_words({"text": "my", "type": "word", "logprob": float("nan")}),
+        {"message_type": "committed_transcript", "text": "my budget"},  # Scribe
+        # Scribe's word logprobs are ignored: they marked clearly heard turns unclear.
+        {
+            "message_type": "committed_transcript_with_timestamps",
+            "words": [{"text": "my", "type": "word", "logprob": -9.0}],
+        },
         [{"text": "my", "is_final": True}],  # a token without confidence
         [{"text": "my", "confidence": 0.9}, {"text": " budget"}],  # one without: none for the turn
         tokens(("?", 0.1)),  # nothing but punctuation
@@ -323,8 +299,8 @@ async def test_once_the_way_out_is_taken_the_next_step_starts_afresh():
     assert call.state.unclear_turns == 0 and call.state.clarity is None
 
 
-def test_scribe_is_asked_for_word_timestamps_so_its_words_carry_logprobs():
-    assert TurnCommitElevenLabsSTT(api_key="test")._include_timestamps is True
+def test_scribe_is_not_asked_for_word_timestamps():
+    assert TurnCommitElevenLabsSTT(api_key="test")._include_timestamps is False
 
 
 def test_a_step_with_no_way_out_says_plainly_it_cant_hear_and_offers_no_handover():
@@ -362,5 +338,5 @@ def test_every_agent_has_the_recovery_rules_beside_the_rules_for_the_calls_langu
         assert topic in talk
     assert "didn't catch it and ask again" not in system  # the old generic rule is gone
     name = {"te-IN": "Telugu", "hi-IN": "Hindi", "en-IN": "Indian English"}[language]
-    assert f"Speak everyday spoken {name}" in talk
+    assert f"Speak everyday spoken {name}" in system.split("## Must do")[1]  # the reply's language
     assert f"The caller chose {name}: answer only in it" in talk  # the reply's language: language_rules

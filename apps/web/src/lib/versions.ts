@@ -1,4 +1,8 @@
-import { type AgentSpec, DEFAULT_SPEECH } from "@voice/agent-config";
+import {
+  type AgentSpec,
+  DEFAULT_CONVERSATION,
+  DEFAULT_SPEECH,
+} from "@voice/agent-config";
 
 // Comparing agent versions: what changed from one spec to the next, in words for the version list and the
 // review page.
@@ -122,6 +126,25 @@ function speechChanges(before: AgentSpec, after: AgentSpec) {
   ];
 }
 
+const ambienceName = (a: AgentSpec["voice"]["ambience"]) =>
+  a ? `${a.sound.replace("_", " ")} at ${Math.round(a.volume * 100)}%` : "none";
+
+/** Conversation settings; a spec without `conversation` is guided and keeps calls going. */
+function conversationChanges(before: AgentSpec, after: AgentSpec) {
+  const was = before.conversation ?? DEFAULT_CONVERSATION;
+  const is = after.conversation ?? DEFAULT_CONVERSATION;
+  return [
+    ...(was.mode === is.mode
+      ? []
+      : [`Flexible conversation turned ${is.mode === "open" ? "on" : "off"}`]),
+    ...(was.end_uninterested === is.end_uninterested
+      ? []
+      : [
+          `Ending calls with no interest turned ${is.end_uninterested ? "on" : "off"}`,
+        ]),
+  ];
+}
+
 /** What changed from `before` to `after`, in the review page's order; empty when nothing did. */
 export function changesBetween(before: AgentSpec, after: AgentSpec): string[] {
   const section = (part: keyof AgentSpec, label: string) =>
@@ -153,10 +176,24 @@ export function changesBetween(before: AgentSpec, after: AgentSpec): string[] {
     ...section("personality", "Personality").map((c) => c + summary),
     ...promptChanges(before.prompt, after.prompt),
     ...section("languages", "Languages"),
-    ...section("voice", "Voice"),
+    ...(same(before.voice.ambience, after.voice.ambience)
+      ? []
+      : [
+          `Background sound: ${ambienceName(before.voice.ambience)} → ${ambienceName(after.voice.ambience)}`,
+        ]),
+    ...(!before.voice.polish === !after.voice.polish
+      ? []
+      : [`Voice filter: ${before.voice.polish ? "on" : "off"} → ${after.voice.polish ? "on" : "off"}`]),
+    ...(same(
+      { ...before.voice, ambience: undefined, polish: undefined },
+      { ...after.voice, ambience: undefined, polish: undefined },
+    )
+      ? []
+      : ["Voice changed"]),
     ...speechChanges(before, after),
     ...section("call_limit", "Call time limit"),
     ...section("handoff", "Human handoff"),
+    ...conversationChanges(before, after),
     ...textChanges("Objective", before.objectives, after.objectives).map(
       (c) => c + summary,
     ),

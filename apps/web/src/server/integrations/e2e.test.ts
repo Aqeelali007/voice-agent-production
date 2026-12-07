@@ -25,12 +25,14 @@ import {
 } from "@/db/schema";
 import { createAgent, getAgent } from "@/server/agents/agents";
 import { approveAgent } from "@/server/agents/approval";
+import { getCall, summarize } from "@/server/calls/calls";
 import {
   attachIntegration,
   connectTools,
   listAgentServices,
   listAssignableNativeActions,
   setIntegrationActions,
+  setToolRole,
 } from "@/server/agents/tools";
 import { executeCoordinatedTool } from "@/server/integrations/execute";
 import { listExecutions } from "@/server/integrations/history";
@@ -379,7 +381,11 @@ async function connectNative(provider: Native, scope?: OrgScope) {
 }
 
 /** Full chain through approval. `setup` false stops before target settings are saved. */
-async function nativeWorld(provider: Native, actions: string[]) {
+async function nativeWorld(
+  provider: Native,
+  actions: string[],
+  beforeApproval?: (scope: OrgScope, agentId: string) => Promise<void>,
+) {
   const { scope, row } = await connectNative(provider);
   const offered = () =>
     listAssignableNativeActions(scope).then((l) =>
@@ -410,6 +416,7 @@ async function nativeWorld(provider: Native, actions: string[]) {
       })),
     }),
   ).not.toHaveProperty("error");
+  await beforeApproval?.(scope, agentId);
   // The assignment is only in the draft until approval.
   expect((await getAgent(scope, agentId))!.agent.deployedVersionId).toBeNull();
   expect(await approveAgent(scope, agentId)).toEqual({});
@@ -706,6 +713,291 @@ describe("Google Sheets end to end", () => {
     expect(
       providerCalls().filter((s) => s.url.includes("batchUpdate")),
     ).toEqual([]);
+  });
+});
+
+describe("record actions after the call", () => {
+  const SARVAM = "https://api.sarvam.ai/v2/chat/completions";
+  let recordTool = "";
+
+  /** The model's answer: the summary and the given record input (a JSON string, as the schema asks). */
+  const modelSays = (inputJson: string) => {
+    override = (s) =>
+      s.url === SARVAM
+        ? Response.json({
+            choices: [
+              {
+                finish_reason: "stop",
+                message: {
+                  content: JSON.stringify({
+                    summary: "Asha asked for a callback.",
+                    record_inputs: [
+                      { tool: recordTool, input_json: inputJson },
+                    ],
+                  }),
+                },
+              },
+            ],
+          })
+        : undefined;
+  };
+
+  type Options = {
+    mode?: "open" | "guided";
+    noNote?: boolean; // the design has no summary step
+    nodeUses?: boolean; // a workflow step already uses the tool
+    unconnected?: boolean; // the record tool has no integration
+    transfer?: Record<string, unknown>;
+    provider?: "google_sheets" | "zoho_crm";
+    action?: string;
+  };
+
+  async function endedCall(options: Options = {}) {
+    const { mode = "open", provider = "google_sheets" } = options;
+    const action = options.action ?? "append_lead";
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    vi.stubEnv("SARVAM_API_KEY", "test-key");
+    vi.stubEnv("BUILDER_MODEL", "");
+    const w = await nativeWorld(provider, [action], async (scope, agentId) => {
+      await withOrg(scope.organizationId, async (tx) => {
+        const [agent] = await tx
+          .select()
+          .from(agents)
+          .where(eq(agents.id, agentId));
+        const [draft] = await tx
+          .select()
+          .from(agentVersions)
+          .where(eq(agentVersions.id, agent!.draftVersionId!));
+        const spec = draft!.spec!;
+        recordTool = spec.tools.find((t) => t.action_id === action)!.id;
+        await tx
+          .update(agentVersions)
+          .set({
+            spec: {
+              ...spec,
+              tools: options.unconnected
+                ? spec.tools.map((t) =>
+                    t.id === recordTool ? { ...t, integration_id: null } : t,
+                  )
+                : spec.tools,
+              conversation: { mode, end_uninterested: false },
+              workflow: options.nodeUses
+                ? {
+                    ...spec.workflow,
+                    nodes: spec.workflow.nodes.map((n, i) =>
+                      i === 0 ? { ...n, tool: recordTool } : n,
+                    ),
+                  }
+                : spec.workflow,
+              post_call_actions: [
+                ...(options.noNote
+                  ? []
+                  : [
+                      {
+                        type: "summary" as const,
+                        description: "Note the call.",
+                      },
+                    ]),
+                {
+                  type: "tool",
+                  tool: recordTool,
+                  description: "Save the lead to the sheet.",
+                },
+              ],
+            },
+          })
+          .where(eq(agentVersions.id, draft!.id));
+      });
+    });
+    await withOrg(w.scope.organizationId, (tx) =>
+      tx
+        .update(calls)
+        .set({
+          status: "ended",
+          events: [{ type: "heard", text: "I am Asha Rao, call me back" }],
+          ...(options.transfer && { transfer: options.transfer }),
+        })
+        .where(eq(calls.id, w.session.sid)),
+    );
+    return w;
+  }
+  const sheetWrites = () =>
+    providerCalls().filter((s) => s.url.includes(":append"));
+
+  test("the details the caller gave are saved once, even if the summary runs twice, and the result is on the call", async () => {
+    const w = await endedCall();
+    modelSays(
+      JSON.stringify({
+        lead: { firstName: "Asha", lastName: "Rao" },
+        spreadsheetId: "attacker",
+      }),
+    );
+    await summarize(w.session);
+    await summarize(w.session);
+
+    expect(sheetWrites()).toHaveLength(1);
+    expect(JSON.parse(sheetWrites()[0]!.body).values[0]).toContain("Asha");
+    const call = await getCall(w.scope, w.session.sid);
+    expect(call?.summary).toBe("Asha asked for a callback.");
+    expect(call?.events?.filter((e) => e.type === "tool")).toMatchObject([
+      { tool: recordTool, ok: true, after_call: true },
+    ]);
+    expect(
+      await listExecutions(w.scope, { integrationId: w.row.id }),
+    ).toHaveLength(1);
+  });
+
+  test("a missing required value, or a malformed answer, runs nothing and says why", async () => {
+    for (const json of ["{}", "not json", JSON.stringify({ lead: "Asha" })]) {
+      seen = [];
+      const w = await endedCall();
+      modelSays(json);
+      await summarize(w.session);
+      expect(sheetWrites()).toEqual([]);
+      const call = await getCall(w.scope, w.session.sid);
+      expect(call?.summary).toBe("Asha asked for a callback."); // the summary stays
+      expect(call?.events?.filter((e) => e.type === "tool")).toMatchObject([
+        {
+          tool: recordTool,
+          ok: false,
+          after_call: true,
+          error: expect.stringContaining("Not run"),
+        },
+      ]);
+    }
+  });
+
+  test("a failing write is shown as failed and leaves the summary", async () => {
+    const w = await endedCall();
+    modelSays(JSON.stringify({ lead: { firstName: "Asha", lastName: "Rao" } }));
+    const route = override!;
+    override = (s) =>
+      s.url.includes(":append")
+        ? new Response("{}", { status: 500 })
+        : route(s);
+    await summarize(w.session);
+    const call = await getCall(w.scope, w.session.sid);
+    expect(call?.summary).toBe("Asha asked for a callback.");
+    expect(call?.events?.filter((e) => e.type === "tool")).toMatchObject([
+      { ok: false, after_call: true },
+    ]);
+  });
+  const eventsOf = async (w: Awaited<ReturnType<typeof endedCall>>) =>
+    (await getCall(w.scope, w.session.sid))?.events?.filter(
+      (e) => e.type === "tool",
+    );
+  const lead = JSON.stringify({ lead: { firstName: "Asha", lastName: "Rao" } });
+
+  test("a guided agent, or a tool a workflow step uses, is not run after the call", async () => {
+    for (const options of [{ mode: "guided" as const }, { nodeUses: true }]) {
+      const w = await endedCall(options);
+      modelSays(lead);
+      await summarize(w.session);
+      expect(sheetWrites()).toEqual([]);
+      expect(await eventsOf(w)).toEqual([]);
+    }
+  });
+
+  test("an after-call action that isn't connected doesn't run and says so", async () => {
+    const w = await endedCall({ unconnected: true });
+    modelSays(lead);
+    await summarize(w.session);
+    expect(sheetWrites()).toEqual([]);
+    expect(await eventsOf(w)).toMatchObject([
+      { ok: false, after_call: true, error: "Not run: not connected" },
+    ]);
+  });
+
+  test("a browser test call writes nothing and says what would have run", async () => {
+    const w = await endedCall();
+    modelSays(lead);
+    await summarize({ ...w.session, rehearse: true });
+    expect(sheetWrites()).toEqual([]);
+    expect(await eventsOf(w)).toMatchObject([
+      { ok: false, error: "Not run: test call" },
+    ]);
+  });
+
+  test("a call still being transferred runs nothing yet", async () => {
+    const w = await endedCall({
+      transfer: {
+        state: "dialing",
+        started_at: new Date().toISOString(),
+        deadline_at: new Date(Date.now() + 60_000).toISOString(),
+        destination: null,
+        team: null,
+        first_reported: true,
+      },
+    });
+    modelSays(lead);
+    await summarize(w.session);
+    expect(sheetWrites()).toEqual([]);
+    expect(await eventsOf(w)).toEqual([]);
+  });
+
+  test("a call handed to a person who answered runs its record actions once, with no second summary", async () => {
+    const w = await endedCall({
+      transfer: {
+        state: "answered",
+        started_at: new Date().toISOString(),
+        destination: null,
+        team: null,
+        first_reported: true,
+      },
+    });
+    modelSays(lead);
+    await summarize(w.session, { recordsOnly: true });
+    await summarize(w.session, { recordsOnly: true });
+    expect(sheetWrites()).toHaveLength(1);
+    expect(await eventsOf(w)).toMatchObject([{ ok: true, after_call: true }]);
+    expect((await getCall(w.scope, w.session.sid))?.summary).toBeNull();
+  });
+
+  test("a test call with no summary note makes no model call", async () => {
+    const w = await endedCall({ noNote: true });
+    modelSays(lead);
+    await summarize({ ...w.session, rehearse: true });
+    expect(providerCalls().some((s) => s.url === SARVAM)).toBe(false);
+    expect(await eventsOf(w)).toMatchObject([{ error: "Not run: test call" }]);
+  });
+
+  test("two summary jobs at once write once and leave one result", async () => {
+    const w = await endedCall();
+    modelSays(lead);
+    await Promise.all([summarize(w.session), summarize(w.session)]);
+    expect(sheetWrites()).toHaveLength(1);
+    expect(await eventsOf(w)).toHaveLength(1);
+  });
+
+  test("when the summary AI fails, each record action says so", async () => {
+    const w = await endedCall();
+    override = (s) =>
+      s.url === SARVAM ? new Response("{}", { status: 500 }) : undefined;
+    await summarize(w.session);
+    expect(sheetWrites()).toEqual([]);
+    expect(await eventsOf(w)).toMatchObject([
+      { error: "Not run: summary unavailable" },
+    ]);
+  });
+
+  test("an action that needs the caller's yes can't be made a record action", async () => {
+    const w = await nativeWorld("google_calendar", ["create_event"]);
+    const id = w.tool("create_event").id;
+    expect(await setToolRole(w.scope, w.agentId, id, "record")).toEqual({
+      error: expect.stringContaining("caller's yes"),
+    });
+  });
+
+  test("a Zoho update only touches a lead this call created", async () => {
+    const w = await endedCall({ provider: "zoho_crm", action: "update_lead" });
+    modelSays(JSON.stringify({ leadId: "5550001", lead: { notes: "hi" } }));
+    await summarize(w.session);
+    expect(
+      providerCalls().filter((s) => s.url.includes("/crm/v8/Leads")),
+    ).toEqual([]);
+    expect(await eventsOf(w)).toMatchObject([
+      { error: expect.stringContaining("wasn't created on this call") },
+    ]);
   });
 });
 
@@ -1269,8 +1561,8 @@ describe("a connected service is one thing with its actions as capabilities", ()
       health: "disconnected",
       ready: false,
     });
-    // The draft keeps the choices, but approval refuses them until the service is reconnected.
-    expect(await approveAgent(w.scope, w.agentId)).toHaveProperty("error");
+    // The draft keeps the choices; approval goes ahead (a heads-up only) and grants nothing until reconnected.
+    expect(await approveAgent(w.scope, w.agentId)).toEqual({});
   });
 
   test("a disconnected service blocks an already approved version before any provider call", async () => {

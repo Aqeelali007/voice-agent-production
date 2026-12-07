@@ -124,7 +124,7 @@ export async function Review({
 
 function ReviewSections({
   agentId,
-  reviewed: { version, spec, integrations, documents, problems },
+  reviewed: { version, spec, integrations, documents, problems, warnings },
   inUse,
   isLive,
   edit,
@@ -366,6 +366,28 @@ function ReviewSections({
         title="Approve"
         description="An approved version is what every call runs."
       >
+        {!approved && warnings.length > 0 && (
+          <div className="mb-4 flex flex-col gap-2">
+            <p>Heads up: these don&apos;t stop approval.</p>
+            <ul className="flex flex-col gap-2">
+              {warnings.map((w, i) => (
+                <li key={i} className="flex flex-wrap items-center gap-x-3">
+                  <span>{w.text}</span>
+                  {edit[w.part] && (
+                    <ButtonLink
+                      href={edit[w.part]!.href}
+                      variant="link"
+                      size="sm"
+                      className="h-auto px-0"
+                    >
+                      {edit[w.part]!.label}
+                    </ButtonLink>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {approved ? (
           <p>Approved {formatDateTime(version.approvedAt!)}.</p>
         ) : problems.length > 0 ? (

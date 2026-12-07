@@ -203,6 +203,11 @@ const state = async (scope: OrgScope, agentId: string) => {
   return { agent: found!.agent, version: found!.versions[0]! };
 };
 
+const warningsOf = async (scope: OrgScope, agentId: string) =>
+  (await reviewDraft(scope, (await getAgent(scope, agentId))!))!.warnings.map(
+    (w) => w.text,
+  );
+
 describe("approval", () => {
   test("approving freezes the checked draft, sets the agent up offline and records who approved it", async () => {
     const { scope, agentId, versionId, spec } = await reviewedAgent();
@@ -250,10 +255,6 @@ describe("approval", () => {
 
   test("approval is refused, and nothing changes, until every part is ready", async () => {
     const cases: [Parameters<typeof reviewedAgent>[0], string][] = [
-      [
-        { connected: false },
-        "“Check delivery status” isn't connected to an integration.",
-      ],
       [{ brokenFlow: true }, "The call start must lead to exactly one step."],
     ];
     for (const [setup, problem] of cases) {
@@ -266,6 +267,26 @@ describe("approval", () => {
       expect(await state(scope, agentId)).toEqual(before);
     }
     expect(fetchMock).not.toHaveBeenCalled(); // the runtime is asked only once everything else is ready
+  });
+
+  test("an agent with an unconnected action is approved and goes live, with a heads-up note", async () => {
+    const { scope, agentId } = await reviewedAgent({ connected: false });
+    const warnings = await warningsOf(scope, agentId);
+    expect(warnings).toEqual([
+      "The agent can't use “Check delivery status” until it's connected; calls will say it couldn't do that.",
+    ]);
+    expect(
+      (await reviewDraft(scope, (await getAgent(scope, agentId))!))?.problems,
+    ).toEqual([]);
+
+    expect(await approveAgent(scope, agentId)).toEqual({});
+    expect((await state(scope, agentId)).version.state).toBe("approved");
+    expect((await getAgent(scope, agentId))!.agent.status).toBe("OFFLINE");
+    expect(
+      await withOrg(scope.organizationId, (tx) =>
+        tx.select().from(agentActionGrants),
+      ),
+    ).toEqual([]);
   });
 
   test.each([
@@ -290,11 +311,15 @@ describe("approval", () => {
           .where(eq(agentVersions.id, versionId)),
       );
 
-      expect(await approveAgent(scope, agentId)).toEqual({
-        error: expect.stringMatching(/native action metadata.*Custom API/i),
-      });
-      expect((await state(scope, agentId)).version.state).toBe("draft");
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect((await warningsOf(scope, agentId)).join()).toMatch(
+        /native action metadata.*Custom API/i,
+      );
+      expect(await approveAgent(scope, agentId)).toEqual({});
+      expect(
+        await withOrg(scope.organizationId, (tx) =>
+          tx.select().from(agentActionGrants),
+        ),
+      ).toEqual([]);
     },
   );
 
@@ -374,14 +399,14 @@ describe("approval", () => {
       /credential|reconnect/i,
     ],
   ])(
-    "native approval refuses approval without %s",
+    "native approval warns, approves and grants nothing without %s",
     async (_name, options, problem) => {
       const { scope, agentId } = await nativeReviewedAgent(options);
-      const before = await state(scope, agentId);
 
-      expect((await approveAgent(scope, agentId)).error).toMatch(problem);
+      expect((await warningsOf(scope, agentId)).join()).toMatch(problem);
+      expect(await approveAgent(scope, agentId)).toEqual({});
 
-      expect(await state(scope, agentId)).toEqual(before);
+      expect((await state(scope, agentId)).version.state).toBe("approved");
       const grants = await withOrg(scope.organizationId, (tx) =>
         tx.select().from(agentActionGrants),
       );
@@ -389,7 +414,7 @@ describe("approval", () => {
     },
   );
 
-  test("native Sheets approval refuses a column mapping without a required lead field", async () => {
+  test("native Sheets approval warns about a column mapping without a required lead field", async () => {
     const sheet = (columnMapping: object) => ({
       sheets: true,
       scopes: ["https://www.googleapis.com/auth/spreadsheets"],
@@ -404,15 +429,15 @@ describe("approval", () => {
       sheet({ firstName: "A", email: "B" }),
     );
     expect(
-      (await approveAgent(noLastName.scope, noLastName.agentId)).error,
+      (await warningsOf(noLastName.scope, noLastName.agentId)).join(),
     ).toMatch(/no valid configured provider target/);
 
     const mapped = await nativeReviewedAgent(
       sheet({ firstName: "A", lastName: "B" }),
     );
-    expect(
-      (await approveAgent(mapped.scope, mapped.agentId)).error ?? "",
-    ).not.toMatch(/configured provider target/);
+    expect((await warningsOf(mapped.scope, mapped.agentId)).join()).not.toMatch(
+      /configured provider target/,
+    );
   });
 
   test("a runtime that can't run the version stops approval before anything is frozen", async () => {
@@ -633,17 +658,11 @@ describe("going online", () => {
       statusReason: null,
     });
 
-    // An integration deleted since approval fails the check before the runtime is asked.
+    // An integration deleted since approval no longer blocks going online: its action just can't run.
     await deactivateAgent(scope, agentId);
     await deleteIntegration(scope, spec.tools[0]!.integration_id!);
-    fetchMock.mockClear();
     expect(await activateAgent(scope, agentId)).toEqual({});
-    expect(await agentOf(scope, agentId)).toMatchObject({
-      status: "FAILED",
-      statusReason:
-        "“Check delivery status” isn't connected to an integration.",
-    });
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await agentOf(scope, agentId)).toMatchObject({ status: "ONLINE" });
   });
 
   test("while online, a failing check makes it DEGRADED with the reason, and a passing one ONLINE again", async () => {

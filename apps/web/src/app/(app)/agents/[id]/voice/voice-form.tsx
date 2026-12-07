@@ -1,21 +1,26 @@
 "use client";
 
 import {
+  AMBIENCE_SOUNDS,
+  type AmbienceSound,
   type AgentSpec,
   type CallLimit,
+  type Conversation,
+  DEFAULT_CONVERSATION,
   DEFAULT_HANDOFF,
   DEFAULT_SPEECH,
   type Handoff,
   LANGUAGES,
   type Speech,
 } from "@voice/agent-config";
-import { PlayIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { PlayIcon, PlusIcon, SquareIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { flushSync } from "react-dom";
 
 import { saveVoiceAction } from "@/app/(app)/agents/[id]/voice/actions";
 import {
   CallLimitSection,
+  ConversationSection,
   HandoffSection,
 } from "@/app/(app)/agents/[id]/voice/call-settings";
 import { Choice } from "@/components/choice";
@@ -24,6 +29,7 @@ import { OptionsSelect } from "@/components/options-select";
 import { Section } from "@/components/section";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Slider as RangeSlider } from "@/components/ui/slider";
 import { LANGUAGE_NAMES } from "@/lib/format";
 import {
   capabilities,
@@ -104,6 +110,7 @@ export function VoiceForm({
   speech?: Speech;
   callLimit?: CallLimit;
   handoff?: Handoff;
+  conversation?: Conversation;
   voices?: LibraryVoice[]; // the Voice tab's library; the Settings tab doesn't show it
   timeZones: readonly string[];
 }) {
@@ -114,12 +121,14 @@ export function VoiceForm({
     speech: saved.speech ?? DEFAULT_SPEECH,
     callLimit: saved.callLimit ?? null,
     handoff: saved.handoff ?? DEFAULT_HANDOFF,
+    conversation: saved.conversation ?? DEFAULT_CONVERSATION,
   }));
   const [languages, setLanguages] = useState(loaded.languages);
   const [voice, setVoice] = useState(loaded.voice);
   const [speech, setSpeech] = useState(loaded.speech);
   const [callLimit, setCallLimit] = useState(loaded.callLimit);
   const [handoff, setHandoff] = useState(loaded.handoff);
+  const [conversation, setConversation] = useState(loaded.conversation);
   const [message, setMessage] = useState<{ text: string; error?: boolean }>();
   const [saving, startSaving] = useTransition();
   const can = capabilities(voice);
@@ -156,7 +165,14 @@ export function VoiceForm({
       });
       return;
     }
-    const current = { languages, voice, speech, callLimit, handoff };
+    const current = {
+      languages,
+      voice,
+      speech,
+      callLimit,
+      handoff,
+      conversation,
+    };
     startSaving(async () => {
       const outcome = await saveVoiceAction(
         agentId,
@@ -219,6 +235,13 @@ export function VoiceForm({
           timeZones={timeZones}
           onChange={(next) => {
             setHandoff(next);
+            setMessage(undefined);
+          }}
+        />
+        <ConversationSection
+          conversation={conversation}
+          onChange={(next) => {
+            setConversation(next);
             setMessage(undefined);
           }}
         />
@@ -320,6 +343,29 @@ export function VoiceForm({
           <Pronunciations
             rows={speech.pronunciations}
             onChange={(pronunciations) => changeSpeech({ pronunciations })}
+          />
+        </Section>
+        <Section
+          title="Background sound"
+          description="An optional sound played softly under the agent's voice."
+        >
+          <Ambience
+            value={voice.ambience}
+            onChange={(ambience) => changeVoice({ ...voice, ambience })}
+          />
+        </Section>
+        <Section
+          title="Voice filter"
+          description="Works with any voice provider."
+        >
+          <Choice
+            id="voice-filter"
+            checked={voice.polish === true}
+            onChange={(on) =>
+              changeVoice({ ...voice, polish: on ? true : undefined })
+            }
+            label="Clean up the voice for phone calls"
+            description="Removes low rumble and harshness, adds a little warmth and keeps loudness steady with no clipping."
           />
         </Section>
       </div>
@@ -649,7 +695,10 @@ function Sample({ voice, language }: { voice: Voice; language: string }) {
       const response = await fetch("/api/voice-preview", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ voice, language }),
+        body: JSON.stringify({
+          voice: { ...voice, ambience: undefined }, // the sample has the voice filter, not the ambience
+          language,
+        }),
       }).catch(() => undefined);
       if (!response?.ok) {
         const body = await response?.json().catch(() => undefined);
@@ -680,6 +729,113 @@ function Sample({ voice, language }: { voice: Voice; language: string }) {
       <p role="status" className="text-destructive">
         {status}
       </p>
+    </div>
+  );
+}
+
+const AMBIENCE_NAMES: Record<AmbienceSound, string> = {
+  call_center: "Call center",
+  general_store: "General store",
+  hotel: "Hotel",
+  office: "Office",
+  quiet: "Quiet room",
+};
+const DEFAULT_AMBIENCE_VOLUME = 0.45; // the recommended level
+
+/** None or one background sound, its volume (0-100%) and a play button per sound to hear it in the browser. */
+function Ambience({
+  value,
+  onChange,
+}: {
+  value: Voice["ambience"];
+  onChange: (ambience: Voice["ambience"]) => void;
+}) {
+  const [playing, setPlaying] = useState<AmbienceSound>();
+  const audio = useRef<HTMLAudioElement | null>(null);
+  const stop = () => {
+    audio.current?.pause();
+    audio.current = null;
+    setPlaying(undefined);
+  };
+  useEffect(() => () => audio.current?.pause(), []);
+  useEffect(() => {
+    if (audio.current)
+      audio.current.volume = value?.volume ?? DEFAULT_AMBIENCE_VOLUME;
+  }, [value?.volume]);
+
+  const toggle = (sound: AmbienceSound) => {
+    const wasPlaying = playing === sound;
+    stop();
+    if (wasPlaying) return;
+    const next = new Audio(`/api/ambience/${sound}`);
+    next.loop = true;
+    next.volume = value?.volume ?? DEFAULT_AMBIENCE_VOLUME;
+    next.onended = next.onerror = () => setPlaying(undefined);
+    audio.current = next;
+    setPlaying(sound);
+    next.play().catch(() => setPlaying(undefined));
+  };
+  const choose = (sound?: AmbienceSound) => {
+    if (playing && playing !== sound) stop();
+    onChange(
+      sound && { sound, volume: value?.volume ?? DEFAULT_AMBIENCE_VOLUME },
+    );
+  };
+
+  return (
+    <div className="grid gap-4">
+      <fieldset className="grid min-w-0 gap-2">
+        <legend className="sr-only">Background sound</legend>
+        {[undefined, ...AMBIENCE_SOUNDS].map((sound) => (
+          <div key={sound ?? "none"} className="flex items-center gap-2">
+            <label className="flex min-w-0 flex-1 items-center gap-2">
+              <input
+                type="radio"
+                name="ambience"
+                className="accent-primary"
+                checked={value?.sound === sound}
+                onChange={() => choose(sound)}
+              />
+              {sound ? AMBIENCE_NAMES[sound] : "None"}
+            </label>
+            {sound && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => toggle(sound)}
+                aria-label={`${playing === sound ? "Stop" : "Play"} ${AMBIENCE_NAMES[sound]}`}
+              >
+                {playing === sound ? (
+                  <SquareIcon aria-hidden />
+                ) : (
+                  <PlayIcon aria-hidden />
+                )}
+              </Button>
+            )}
+          </div>
+        ))}
+      </fieldset>
+      {value && (
+        <div className="grid gap-2">
+          <div className="flex justify-between font-medium">
+            Volume
+            <output className="font-normal tabular-nums">
+              {Math.round(value.volume * 100)}%
+            </output>
+          </div>
+          <RangeSlider
+            aria-label="Background sound volume"
+            min={0}
+            max={1}
+            step={0.01}
+            value={value.volume}
+            onValueChange={(volume) => onChange({ ...value, volume })}
+          />
+          <p className="text-muted-foreground">
+            Recommended: 45%. Higher levels can drown out the agent.
+          </p>
+        </div>
+      )}
     </div>
   );
 }

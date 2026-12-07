@@ -428,6 +428,17 @@ describe("call analytics", () => {
         result: "{}",
         ms: 9,
       },
+      // held for the caller's yes: nothing ran, so it's neither a run nor a failure
+      {
+        type: "tool",
+        tool: "create_order",
+        name: "Create order",
+        input: {},
+        ok: false,
+        error: "Held until the caller says yes.",
+        needs_confirmation: true,
+        ms: 0,
+      },
     ];
     const end = {
       status: "ended" as const,
@@ -639,7 +650,7 @@ describe("call analytics", () => {
 
     // The analytics page's filters scope every figure; its marks link to the same calls.
     const month = await callAnalytics(scope, { days: 30 });
-    expect(month).toMatchObject({ calls: 4, connected: 3, successful: 1 });
+    expect(month).toMatchObject({ calls: 4, connected: 4, successful: 1 });
     for (const { outcome, calls: count } of month.outcomes)
       expect(await listed({ days: 30, outcome })).toHaveLength(count);
     for (const { language, calls: count } of month.languages)
@@ -965,7 +976,8 @@ describe("call analytics", () => {
           versionId: session.version,
           channel: "browser" as const,
           mode: "text" as const,
-          startedAt: new Date(Date.now() - i * 60_000),
+          events: [{ type: "heard" as const, text: "Hello?" }], // heard: not "didn't connect"
+          startedAt: new Date(Date.now() - i * 10_000), // all within the default limit: still live
         })),
       ),
     );
@@ -1059,8 +1071,21 @@ async function recordCall(
       latency: [],
       failure_reason: null,
     });
-  await withOrg(s.org, (tx) =>
-    tx
+  await withOrg(s.org, async (tx) => {
+    if (fields.seconds === undefined) {
+      // an old call "still in progress" stays so: it has a transcript and its version's limit is long
+      await tx
+        .update(calls)
+        .set({ events: [{ type: "heard", text: "Hello?" }] })
+        .where(eq(calls.id, s.sid));
+      await tx
+        .update(agentVersions)
+        .set({
+          spec: sql`jsonb_set(spec, '{call_limit}', '{"max_seconds": 8640000}')`,
+        })
+        .where(eq(agentVersions.id, s.version));
+    }
+    await tx
       .update(calls)
       .set({
         startedAt: fields.startedAt,
@@ -1069,7 +1094,7 @@ async function recordCall(
             ? null
             : new Date(fields.startedAt.getTime() + fields.seconds * 1000),
       })
-      .where(eq(calls.id, s.sid)),
-  );
+      .where(eq(calls.id, s.sid));
+  });
   return s.sid;
 }

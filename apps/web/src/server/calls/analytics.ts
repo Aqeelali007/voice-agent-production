@@ -96,7 +96,7 @@ export function callAnalytics(
         latency: calls.latency,
         tools: sql<
           boolean[] | null
-        >`jsonb_path_query_array(${calls.events}, '$[*] ? (@.type == "tool").ok')`,
+        >`jsonb_path_query_array(${calls.events}, '$[*] ? (@.type == "tool" && !exists(@.needs_confirmation)).ok')`,
         steps: sql<
           Step[] | null
         >`jsonb_path_query_array(${calls.events}, '$[*] ? (@.type == "step")')`,

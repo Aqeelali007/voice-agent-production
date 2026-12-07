@@ -1,6 +1,11 @@
 "use client";
 
-import { type CallLimit, type Handoff, WEEKDAYS } from "@voice/agent-config";
+import {
+  type CallLimit,
+  type Conversation,
+  type Handoff,
+  WEEKDAYS,
+} from "@voice/agent-config";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 import { useRef } from "react";
 import { flushSync } from "react-dom";
@@ -56,6 +61,40 @@ export const applyCallbackAllowed = (
   ...(!callbackAllowed &&
     handoff.fallback === "callback" && { fallback: "message" }),
 });
+
+export function ConversationSection({
+  conversation,
+  onChange,
+}: {
+  conversation: Conversation;
+  onChange: (conversation: Conversation) => void;
+}) {
+  return (
+    <Section
+      title="Conversation"
+      description="How freely the agent talks; the voice service follows these on every call."
+    >
+      <Choice
+        id="flexible-conversation"
+        checked={conversation.mode === "open"}
+        onChange={(on) =>
+          onChange({ ...conversation, mode: on ? "open" : "guided" })
+        }
+        label="Flexible conversation (beta)"
+        description="Callers can ask questions or change what they want at any point; bookings and other changes still need their clear yes."
+      />
+      <Choice
+        id="end-uninterested"
+        checked={conversation.end_uninterested}
+        onChange={(end_uninterested) =>
+          onChange({ ...conversation, end_uninterested })
+        }
+        label="End calls with no interest"
+        description="Hang up politely when the caller isn't interested, to save credits. Turn off if the agent should offer your other services first."
+      />
+    </Section>
+  );
+}
 
 /** A whole number from a number input; NaN while it's empty, which the server refuses. */
 const whole = (value: string) =>

@@ -1,0 +1,14 @@
+[
+  { "action_id": "execute", "role": "request" },
+  { "action_id": "check_availability", "role": "request" },
+  { "action_id": "find_free_slots", "role": "request" },
+  { "action_id": "create_event", "role": "request" },
+  { "action_id": "list_events", "role": "request" },
+  { "action_id": "reschedule_event", "role": "request" },
+  { "action_id": "cancel_event", "role": "request" },
+  { "action_id": "append_lead", "role": "record" },
+  { "action_id": "update_lead", "role": "record" },
+  { "action_id": "create_lead", "role": "record" },
+  { "action_id": "send_template", "role": "offer" },
+  { "action_id": null, "role": "request" }
+]

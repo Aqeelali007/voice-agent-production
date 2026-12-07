@@ -30,6 +30,9 @@ CARTESIA_MODEL = "sonic-3.6"  # Pipecat 1.15's default for CartesiaTTSService
 class Provider:
     speed_range: tuple[float, float]
     build: Callable[[Voice, Language], TTSService]
+    # Our emotion name (voice/prompts.py, EMOTIONS) -> the vendor's markup. None: the voice has no emotion
+    # control, the model isn't asked for markers, and any it writes are removed before the voice.
+    emotion: Callable[[str], str] | None = None
 
 
 def model_of(voice: Voice) -> str | None:
@@ -62,11 +65,19 @@ def _cartesia(voice: Voice, language: Language) -> TTSService:
             model=CARTESIA_MODEL,
             voice=voice.voice_id,
             language=language,
-            generation_config=GenerationConfig(speed=voice.speed),
+            generation_config=GenerationConfig(speed=voice.speed, emotion="neutral"),
         ),
     )
 
 
+def cartesia_emotion(name: str) -> str:
+    """Cartesia Sonic 3: an inline tag before the text, English only; all our names are values it documents
+    (docs.cartesia.ai/build-with-cartesia/sonic-3/volume-speed-emotion)."""
+    return f'<emotion value="{name}"/>'
+
+
+# Emotion tags are off for every voice (founder, 2026-12-07): with no translator the model isn't asked for
+# markers and any it writes are removed. To turn them back on for Cartesia: emotion=cartesia_emotion.
 PROVIDERS: dict[str, Provider] = {
     "sarvam": Provider(speed_range=(0.5, 2.0), build=_sarvam),
     "cartesia": Provider(speed_range=(0.6, 1.5), build=_cartesia),

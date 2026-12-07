@@ -18,6 +18,7 @@ class Dashboard:
 
     def __init__(self, spec, started_at, delay=0.0):
         self.spec, self.started_at, self.delay, self.records = spec, started_at, delay, []
+        self.progress = []
 
     async def session(self):
         return self.spec, []
@@ -33,6 +34,9 @@ class Dashboard:
         return self.started_at
 
     async def report_call(self, method, record):
+        if method == "PUT":  # progress saves
+            self.progress.append(record)
+            return {"ok": True}
         self.records.append((method, record))
 
 
@@ -180,3 +184,127 @@ async def test_a_browser_call_never_sends_its_connected_time(call):
     await browser.fire("on_client_connected")
     await asyncio.wait_for(running, 10)
     assert "connected_seconds" not in dict(dashboard.records)["PATCH"]
+
+
+# --- transcripts survive every way a call can end ---
+
+
+@pytest.fixture
+def runs(monkeypatch):
+    seen = []
+    real = bot_module.CallRun
+
+    class Recorded(real):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            seen.append(self)
+
+    monkeypatch.setattr(bot_module, "CallRun", Recorded)
+    monkeypatch.setattr(bot_module, "SAVE_EVERY_SECS", 0.05)
+    return seen
+
+
+def patched(dashboard):
+    [record] = [r for m, r in dashboard.records if m == "PATCH"]
+    return record
+
+
+async def test_the_call_so_far_is_saved_while_it_runs_and_only_when_it_changed(call, runs):
+    running, browser, dashboard, _ = await call(limited(7200, 0))
+    await browser.fire("on_client_connected")
+    run = runs[0]
+    run.call.events.append({"type": "heard", "text": "hello"})
+    await asyncio.sleep(0.4)
+    assert dashboard.progress and dashboard.progress[-1]["events"][-1]["text"] == "hello"
+    count = len(dashboard.progress)
+    await asyncio.sleep(0.3)
+    assert len(dashboard.progress) == count  # unchanged: nothing more sent
+    await browser.fire("on_client_disconnected")
+    await asyncio.wait_for(running, 10)
+
+
+async def test_the_caller_leaving_saves_at_once_even_before_the_next_interval(call, runs, monkeypatch):
+    monkeypatch.setattr(bot_module, "SAVE_EVERY_SECS", 60)
+    running, browser, dashboard, _ = await call(limited(7200, 0))
+    await browser.fire("on_client_connected")
+    await asyncio.sleep(0.1)
+    runs[0].call.events.append({"type": "heard", "text": "bye"})
+    runs[0].save_now.set()
+    await asyncio.sleep(0.2)
+    assert dashboard.progress[-1]["events"][-1]["text"] == "bye"
+    await browser.fire("on_client_disconnected")
+    await asyncio.wait_for(running, 10)
+
+
+async def test_a_cancelled_run_still_reports_the_transcript_with_the_reason(call, runs):
+    running, browser, dashboard, _ = await call(limited(7200, 0))
+    await browser.fire("on_client_connected")
+    runs[0].call.events.append({"type": "heard", "text": "hi"})
+    running.cancel()  # the process is stopped mid-call
+    await asyncio.wait({running}, timeout=10)  # the runner may swallow the cancel or pass it on
+    record = patched(dashboard)
+    assert record["events"][-1]["text"] == "hi"
+    assert record["status"] == "ended" and record["failure_reason"] == bot_module.STOPPED
+
+
+async def test_a_failing_before_report_step_does_not_skip_the_end_report(call, runs):
+    running, browser, dashboard, _ = await call(limited(7200, 0))
+    await browser.fire("on_client_connected")
+    run = runs[0]
+    boom = RuntimeError("hang-up failed")
+
+    async def failing():
+        raise boom
+
+    # the run is already going: run its report path directly, as its finally does
+    await run._report(None, failing)
+    assert [m for m, _ in dashboard.records].count("PATCH") == 1
+    await browser.fire("on_client_disconnected")
+    await asyncio.wait_for(running, 10)
+
+
+async def test_a_report_that_raises_never_breaks_the_call(call, runs):
+    running, browser, dashboard, _ = await call(limited(7200, 0))
+    await browser.fire("on_client_connected")
+
+    async def broken(method, record):
+        raise ValueError("not JSON")
+
+    dashboard.report_call = broken
+    await browser.fire("on_client_disconnected")
+    await asyncio.wait_for(running, 10)  # finished, nothing raised
+
+
+async def test_stopping_the_service_ends_running_calls_and_reports_them(call, runs):
+    running, browser, dashboard, _ = await call(limited(7200, 0))
+    await browser.fire("on_client_connected")
+    runs[0].call.events.append({"type": "heard", "text": "mid-call"})
+    await bot_module.stop_calls(10)
+    await asyncio.wait_for(running, 10)
+    record = patched(dashboard)
+    assert record["failure_reason"] == bot_module.STOPPED and record["events"][-1]["text"] == "mid-call"
+    assert not bot_module.LIVE_RUNS
+
+
+def test_the_shutdown_hook_stops_calls_when_the_server_stops(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    stopped = []
+
+    async def fake_stop():
+        stopped.append(True)
+
+    monkeypatch.setattr(bot_module, "stop_calls", fake_stop)
+    app = FastAPI()
+    bot_module.add_shutdown_hook(app)
+    with TestClient(app):
+        assert not stopped
+    assert stopped
+
+
+def test_the_module_start_path_registers_on_the_real_runner_app():
+    from pipecat.runner.run import app
+
+    bot_module.add_shutdown_hook(app)  # what `python -m voice.bot` does before main()
+    assert app.router.lifespan_context is not None

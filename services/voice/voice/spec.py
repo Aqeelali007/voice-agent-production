@@ -98,6 +98,7 @@ _TOOL_METADATA_FIELDS = (
     "confirmation_mode",
     "idempotency_mode",
     "risk",
+    "role",
 )
 
 
@@ -142,6 +143,9 @@ class Tool(_Strict):
     confirmation_mode: Literal["none", "caller_confirmation", "configured"] | None = None
     idempotency_mode: Literal["safe_read", "application_key", "method_dependent"] | None = None
     risk: Literal["low", "medium", "high"] | None = None
+    # How open mode uses it: asked for ("request"), offered once after a request is done ("offer"), or left
+    # to the web app after the call ("record"). Absent: by action (tool_role).
+    role: Literal["request", "offer", "record"] | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unset_metadata(self, handler: Any) -> Any:
@@ -196,12 +200,19 @@ class Languages(_Strict):
         return self
 
 
+class Ambience(_Strict):
+    sound: Literal["call_center", "general_store", "hotel", "office", "quiet"]
+    volume: Annotated[float, Ge(0), Le(1)]
+
+
 class Voice(_Strict):
     provider: Literal["sarvam", "cartesia"]
     voice_id: Text
     speed: Annotated[float, Ge(0.5), Le(2)]
     pitch: Annotated[float, Ge(-0.75), Le(0.75)] | None = None  # Sarvam bulbul:v4-flash voices
     expressiveness: Annotated[float, Ge(0.01), Le(1)] | None = None  # Sarvam bulbul:v3 ("temperature")
+    ambience: Ambience | None = None  # optional background sound under the voice
+    polish: bool = False  # the "Voice filter" toggle (voice/polish.py)
 
 
 class Backchannel(_Strict):
@@ -318,6 +329,13 @@ class TestScenario(_Strict):
     expect: Text
 
 
+class Conversation(_Strict):
+    """How the call runs (voice/flow.py): "guided" walks the workflow; "open" talks freely with every tool."""
+
+    mode: Literal["guided", "open"]
+    end_uninterested: bool  # end the call for a caller with no interest in anything offered
+
+
 class AgentSpec(_Strict):
     spec_version: Literal[2]
     agent: Agent
@@ -328,6 +346,7 @@ class AgentSpec(_Strict):
     speech: Speech | None = None
     call_limit: CallLimit | None = None
     handoff: Handoff | None = None
+    conversation: Conversation | None = None  # absent: guided, calls aren't ended for no interest
     objectives: list[Text]
     workflow: Workflow
     knowledge_sources: list[KnowledgeSource]
@@ -343,11 +362,24 @@ class AgentSpec(_Strict):
         """The speech settings in effect: the spec's, or the defaults when it has none."""
         return self.speech or DEFAULT_SPEECH
 
+    @property
+    def open_mode(self) -> bool:
+        return bool(self.conversation and self.conversation.mode == "open")
+
+    @property
+    def end_uninterested(self) -> bool:
+        return bool(self.conversation and self.conversation.end_uninterested)
+
     def node(self, node_id: str) -> WorkflowNode:
         return next(n for n in self.workflow.nodes if n.id == node_id)
 
     def tool(self, tool_id: str) -> Tool | None:
         return next((t for t in self.tools if t.id == tool_id), None)
+
+    def usable_tool(self, tool_id: str) -> Tool | None:
+        """The tool if it is connected to an integration; one that isn't can't run (the web app refuses)."""
+        tool = self.tool(tool_id)
+        return tool if tool and tool.integration_id else None
 
     def edges_from(self, node_id: str) -> list[WorkflowEdge]:
         return [e for e in self.workflow.edges if e.source == node_id]
@@ -355,3 +387,12 @@ class AgentSpec(_Strict):
 
 def parse_spec(data: Any) -> AgentSpec:
     return AgentSpec.model_validate(data)
+
+
+def tool_role(tool: Tool) -> str:
+    """The tool's role in open mode: its own, else by action (same defaults as the web app)."""
+    if tool.role:
+        return tool.role
+    if tool.action_id == "send_template":
+        return "offer"
+    return "record" if tool.action_id in ("append_lead", "update_lead", "create_lead") else "request"

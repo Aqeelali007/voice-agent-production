@@ -69,8 +69,10 @@ def test_native_tool_policy_is_optional_and_does_not_change_legacy_shapes():
 
     input_schema = Tool.model_json_schema(mode="validation")
     input_properties = input_schema["properties"]
-    assert all("default" not in property_schema or property_schema["default"] is not None
-               for property_schema in input_properties.values())
+    assert all(
+        "default" not in property_schema or property_schema["default"] is not None
+        for property_schema in input_properties.values()
+    )
     for field in (
         "action_id",
         "connection_required",
@@ -92,14 +94,17 @@ def test_agent_spec_serialization_omits_unset_native_tool_policy_and_round_trips
     model = parse_spec(gas_spec())
     dumped = model.model_dump(mode="json")
 
-    assert not {
-        "action_id",
-        "connection_required",
-        "trigger_guidance",
-        "confirmation_mode",
-        "idempotency_mode",
-        "risk",
-    } & dumped["tools"][0].keys()
+    assert (
+        not {
+            "action_id",
+            "connection_required",
+            "trigger_guidance",
+            "confirmation_mode",
+            "idempotency_mode",
+            "risk",
+        }
+        & dumped["tools"][0].keys()
+    )
     assert parse_spec(dumped) == model
 
 

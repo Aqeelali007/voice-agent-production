@@ -88,7 +88,11 @@ export function IntegrationForm({
           />
         )}
       </FormField>
-      <FormField id="method" label="Method">
+      <FormField
+        id="method"
+        label="Method"
+        description="Choose GET only for looking things up; anything that changes data must be POST."
+      >
         {(control) => (
           <OptionsSelect
             {...control}

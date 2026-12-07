@@ -119,6 +119,7 @@ function gasDraft(): Draft {
       id: t.id,
       name: t.name,
       description: t.description,
+      role: t.role ?? "request",
       parameters: params(t.input_schema),
     })),
     guardrails: spec.guardrails,

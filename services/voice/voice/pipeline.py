@@ -73,17 +73,21 @@ from websockets.protocol import State
 from voice.context import build_context, build_system_prompt, latest_turn_size
 from voice.flow import LANGUAGES, CallFlow
 from voice.llm import GemmaLLMService
+from voice.loudness import VoiceLevel
 from voice.metrics import LatencyObserver, SmartTurnCompleteFrame, TurnCompleteTraceFrame
+from voice.polish import VoicePolish
 from voice.recorder import STTInputRecorder
 from voice.sonex import SonexSTTService
 from voice.speech import (
     SpokenText,
     clarity,
+    emotion_transform,
     heard_words,
     pronunciation_transform,
+    strip_emotions,
     unclear,
 )
-from voice.tts import make_tts
+from voice.tts import PROVIDERS, make_tts
 
 OPENING_WORDS, OPENINGS_KEPT = 3, 3  # the agent's last 3 replies' first 3 words, for the prompt
 # Caller turns hardly heard in a row (voice/speech.py, clarity) before the agent stops asking and takes the
@@ -97,8 +101,8 @@ CONTEXT_BUDGET_CHARS = 32_000
 
 # The founder's turn settings. VAD stop_secs trades speed for cutting callers off: Smart Turn doesn't know
 # Telugu and called most pauses "done" in the simulations (README.md, "Turn-taking").
-VAD_PARAMS = VADParams(confidence=0.75, start_secs=0.2, stop_secs=0.2, min_volume=0.7)
-MAX_TURN_SILENCE_SECS = 1.2  # Smart Turn says the caller isn't done: the turn ends after this much silence
+VAD_PARAMS = VADParams(confidence=0.75, start_secs=0.2, stop_secs=0.3, min_volume=0.7)
+MAX_TURN_SILENCE_SECS = 1.0  # Smart Turn says the caller isn't done: the turn ends after this much silence
 CONTINUATION_GRACE_SECS = VAD_PARAMS.start_secs + 0.05  # cover Silero's start threshold, plus queueing
 SMART_TURN_PARAMS = SmartTurnParams(
     stop_secs=MAX_TURN_SILENCE_SECS - VAD_PARAMS.stop_secs,  # Smart Turn counts from the VAD's stop
@@ -306,13 +310,10 @@ class TurnCommitElevenLabsSTT(ElevenLabsRealtimeSTTService):
     A new language needs a new connection. That's Pipecat's STT reconnect, not ElevenLabs' own (which drops
     the caller's audio meanwhile): it waits until the caller's turn is over, and holds the audio that comes
     during it, then replays it in order. A commit asked for meanwhile goes after that audio. A reconnect that
-    fails is reported (LanguageNotSwitchedFrame).
-
-    With word timestamps on, each committed word comes with its logprob: how sure Scribe was of it
-    (voice/speech.py, heard_words)."""
+    fails is reported (LanguageNotSwitchedFrame)."""
 
     def __init__(self, **kwargs):
-        super().__init__(commit_strategy=CommitStrategy.MANUAL, include_timestamps=True, **kwargs)
+        super().__init__(commit_strategy=CommitStrategy.MANUAL, **kwargs)
         self._commit_after_reconnect = False
 
     def _open(self) -> bool:
@@ -463,6 +464,8 @@ class ContextBuilder(FrameProcessor):
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
+        if isinstance(frame, LLMContextFrame) and self._call.state.ended:
+            return  # the call's end is decided: no new reply (a caller's "bye" while the goodbye plays)
         if isinstance(frame, LLMContextFrame) and self._call.state.node:
             call, state = self._call, self._call.state
             self._judge_turn()
@@ -470,11 +473,14 @@ class ContextBuilder(FrameProcessor):
             system = build_system_prompt(
                 call.spec,
                 call.facts,
-                call.spec.node(state.node),
+                call.node(),
                 state.collected,
                 state.language,
                 chosen=bool(state.selected_language),
                 openings=state.openings,
+                # Cartesia emotion tags work in English only (docs.cartesia.ai, sonic-3 emotion page).
+                emotions=PROVIDERS[call.spec.voice.provider].emotion is not None
+                and state.language == "en-IN",
                 heard=[(word, unclear(confidence)) for word, confidence in state.heard],
                 clarity=state.clarity,
                 unclear_turns=state.unclear_turns,
@@ -485,13 +491,16 @@ class ContextBuilder(FrameProcessor):
                 tool_read=state.tool_read,
                 tool_pending=state.tool_pending,
                 limit=self._budget - latest_turn_size(history),
+                actions=call.actions(),
+                waiting=state.waiting,
+                offers=call.offers(),
             )
             state.time_warning = None  # said in this reply (voice/ending.py)
             state.tool_outcome = False  # likewise (voice/flow.py, a tool step)
             state.transfer_failed_note = False  # likewise (voice/flow.py, resumed_node)
             frame.context.set_messages(build_context(system, history, self._budget))
             # The model can't answer in words before the step's tool has run (voice/flow.py, tool_pending).
-            tool_pending = state.tool_pending and call.spec.tool(state.tool_pending)
+            tool_pending = state.tool_pending and call.spec.usable_tool(state.tool_pending)
             frame.context.set_tool_choice("required" if tool_pending else NOT_GIVEN)
         await self.push_frame(frame, direction)
 
@@ -531,11 +540,12 @@ class CallReporter(FrameProcessor):
                 self._call.emit("heard", text=frame.text.strip())
                 if isinstance(frame, TranscriptionFrame):
                     self._keep_heard(frame)
-        elif self._reports == "said" and type(frame) is AggregatedTextFrame and frame.text.strip():
-            self._call.emit("said", text=frame.text.strip())  # once per sentence; TTSTextFrames follow it
+        elif self._reports == "said" and type(frame) is AggregatedTextFrame and strip_emotions(frame.text):
+            text = strip_emotions(frame.text)  # an emotion marker is for the voice only
+            self._call.emit("said", text=text)  # once per sentence; TTSTextFrames follow it
             if self._reply_started:
                 self._reply_started = False
-                opening = " ".join(frame.text.split()[:OPENING_WORDS])
+                opening = " ".join(text.split()[:OPENING_WORDS])
                 self._call.state.openings = [*self._call.state.openings, opening][-OPENINGS_KEPT:]
         elif isinstance(frame, LLMFullResponseStartFrame):
             self._reply_started = True
@@ -578,6 +588,8 @@ def build_pipeline(
     speech = call.spec.effective_speech
     if speech.pronunciations and isinstance(tts, TTSService):
         tts.add_text_transformer(pronunciation_transform(speech.pronunciations))
+    if isinstance(tts, TTSService):  # the markers become the voice's tags, or go (last: pronunciations first)
+        tts.add_text_transformer(emotion_transform(PROVIDERS[call.spec.voice.provider].emotion))
     output = transport.output()
 
     def stt_language(code: str) -> STTUpdateSettingsFrame:
@@ -631,6 +643,8 @@ def build_pipeline(
                 at=(LLMFullResponseStartFrame, TTSSpeakFrame),
             ),
             tts,
+            VoiceLevel(),
+            *([VoicePolish()] if call.spec.voice.polish else []),
             CallReporter(call, "said"),
             output,
             assistant_aggregator,

@@ -10,6 +10,10 @@ import {
   disconnectIntegration,
   saveConnectionSettings,
 } from "@/server/integrations/setup";
+import {
+  listSheetTabs,
+  readSheetHeaders,
+} from "@/server/integrations/providers/google-sheets-setup";
 import { requireOrg } from "@/server/tenancy";
 
 const Id = z.uuid();
@@ -30,6 +34,31 @@ export async function saveConnectionSettingsAction(
     : undefined;
   refresh();
   return added && !("error" in added) ? { ...result, attached: true } : result;
+}
+
+/** Setup, by code only (no AI): the tabs of the spreadsheet a link points to. */
+export async function listSheetTabsAction(integrationId: string, link: string) {
+  const id = Id.safeParse(integrationId);
+  if (!id.success) return { error: "This connection doesn't exist." };
+  return listSheetTabs(await requireOrg(), id.data, String(link));
+}
+
+/** Setup, by code only (no AI): one tab's header row with prefilled descriptions and suggested types. */
+export async function readSheetHeadersAction(
+  integrationId: string,
+  link: string,
+  tab: string,
+  headerRow: number,
+) {
+  const id = Id.safeParse(integrationId);
+  if (!id.success) return { error: "This connection doesn't exist." };
+  return readSheetHeaders(
+    await requireOrg(),
+    id.data,
+    String(link),
+    String(tab),
+    Number(headerRow),
+  );
 }
 
 export async function disconnectIntegrationAction(

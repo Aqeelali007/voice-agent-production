@@ -33,6 +33,7 @@ def test_sarvam_v3_voice_gets_expressiveness_as_temperature_and_no_pitch():
 def test_cartesia_speed_goes_in_its_generation_config():
     service = make("cartesia", "voice-123", 1.2)
     assert service._settings.voice == "voice-123" and service._settings.generation_config.speed == 1.2
+    assert service._settings.generation_config.emotion == "neutral"  # a fixed calm delivery
     assert service._init_sample_rate == tts.SAMPLE_RATE
 
 

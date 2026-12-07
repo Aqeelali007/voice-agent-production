@@ -2,8 +2,10 @@ import { after, type NextRequest, NextResponse } from "next/server";
 
 import {
   CallEnd,
+  CallProgress,
   CallStart,
   endCall,
+  saveProgress,
   startCall,
   summarize,
 } from "@/server/calls/calls";
@@ -54,5 +56,18 @@ export async function PATCH(request: NextRequest) {
         await refreshRecommendations(session.org, session.sid);
     });
   }
+  return NextResponse.json({ ok: true });
+}
+
+/** The call so far, while it runs: replaces the last save; refused once the call isn't in progress. */
+export async function PUT(request: NextRequest) {
+  const session = await runtimeSession(request);
+  if (!session) return UNAUTHORIZED();
+  const body = CallProgress.safeParse(
+    await request.json().catch(() => undefined),
+  );
+  if (!body.success) return fail(400, "That isn't a call record.");
+  if (!(await saveProgress(session, body.data)))
+    return fail(409, "The call isn't in progress.");
   return NextResponse.json({ ok: true });
 }

@@ -64,6 +64,7 @@ from voice import handoff as handoffs
 from voice.context import (
     BRANCHING,
     COLLECTS,
+    OPEN_NODE,
     RUNTIME_FIELDS,  # set by trusted code only: not in a tool's function schema, dropped from its args
     USES_TOOL,
     alternative,
@@ -75,8 +76,20 @@ from voice.context import (
     transfer_failed_line,
     way_out,
 )
-from voice.prompts import DEFAULT_LINES, LANGUAGE_NAMES, LLM_FALLBACK
-from voice.spec import AgentSpec, WorkflowEdge, WorkflowNode
+from voice.prompts import (
+    DEFAULT_LINES,
+    END_CALL_DONE,
+    END_CALL_OFFER_FIRST,
+    END_CALL_REST,
+    END_CALL_UNINTERESTED,
+    EXTRA_NOTE,
+    HELD_NEXT,
+    HELD_NOTE,
+    LANGUAGE_NAMES,
+    LLM_FALLBACK,
+    OFFER_NEXT,
+)
+from voice.spec import AgentSpec, WorkflowEdge, WorkflowNode, tool_role
 
 SPOKEN = {"greeting", "error_handling"}  # their `say` is said word for word
 LANGUAGES = {"te-IN": Language.TE_IN, "hi-IN": Language.HI_IN, "en-IN": Language.EN_IN}
@@ -114,6 +127,7 @@ class CallState:
     tool_outcome: bool = False  # a tool step just ran: the next reply tells the caller what it did first
     tool_read: bool = False  # that tool only looked something up (context.is_read): not a booking outcome
     tool_pending: str | None = None  # a tool step's tool, until it has run: nothing may be called done
+    waiting: str | None = None  # an action asked of the caller (held or to confirm), not yet done: the record
     transfer_failed_note: bool = False  # the next reply says a transfer didn't go through (resumed_node)
     # For the next reply's prompt (voice/pipeline.py, CallReporter "said"; voice/context.py):
     openings: list[str] = field(default_factory=list)  # the first words of the agent's last replies
@@ -154,6 +168,10 @@ class CallFlow:
         self.on_event: Callable[[dict[str, Any]], None] | None = None  # e.g. send it to the browser
         self.reply_spoke: Callable[[], bool] = lambda: False  # did this reply say words (voice/pipeline.py)
         self._acting = 0  # writes and transfers under way
+        self._held: tuple[tuple[str, str], int] | None = None  # open mode: the held write, caller turns then
+        self._offers: dict[str, str] = {}  # open mode, offer tool -> "asked", "declined", "done" or "failed"
+        self._asked: dict[str, tuple[tuple[str, str], int]] = {}  # offer tool -> (call, caller turns then)
+        self._request_ok = False  # a request write has succeeded this call: extras may be offered now
         self._wrote_at: int | None = None  # events so far when the last write returned
         self._hung_up: NodeConfig | None = None  # the end the caller asked for: nothing moves on from it
 
@@ -162,6 +180,39 @@ class CallFlow:
         self.events.append(event)
         if self.on_event:
             self.on_event(event)
+
+    def node(self) -> WorkflowNode:
+        """The step the call is in (open mode's conversation isn't one of the workflow's)."""
+        return OPEN_NODE if self.state.node == OPEN_NODE.id else self.spec.node(self.state.node)
+
+    def actions(self) -> list[tuple[str, bool]]:
+        """The writes this call has run, as short lines with whether they worked (the call record)."""
+        done = []
+        for e in self.events:
+            tool = self.spec.tool(e["tool"]) if e["type"] == "tool" else None
+            if tool and not is_read(tool) and not e.get("needs_confirmation"):
+                outcome = e.get("result") if e["ok"] else e.get("error")
+                done.append((f"{e['name']}: {str(outcome)[:80]}", bool(e["ok"])))
+        return done
+
+    def offers(self) -> list[tuple[str, str]]:
+        """The extras offered this call and how it went (the call record)."""
+        self._settle(None)
+        return [(self.spec.tool(i).name, st) for i, st in self._offers.items() if st != "failed"]
+
+    def _settle(self, current: tuple[str, str] | None) -> None:
+        """An offer is declined when a caller turn passed after the one that answers it (the turn after the
+        offer) without the same call coming back: its hold or proposal is dropped, it is never offered again.
+        The answer's own turn settles nothing (a lookup or other call may come first)."""
+        for tid, (ident, turn) in list(self._asked.items()):
+            if ident != current and self.state.heard_turns > turn + 1:
+                self._offers[tid] = "declined"
+                del self._asked[tid]
+                if self._held and self._held[0] == ident:
+                    self._held = None
+                self._proposals.pop(ident, None)
+                if (self.state.waiting or "").startswith(self.spec.tool(tid).name + ":"):
+                    self.state.waiting = None
 
     def end(self, outcome: str | None) -> bool:
         """Decides how the call ends, once: the first caller wins and gets True; later ones change nothing.
@@ -230,7 +281,50 @@ class CallFlow:
             # Said as written, then on to the next step; after a greeting the caller speaks first.
             return self.enter(nxt.target, (*said, node.say), respond=respond and node.type != "greeting")
 
+        if self.spec.open_mode:  # every step after the greeting is this one conversation
+            return self._open_node(said, respond)
         return self._node(node, self._functions(node), self._speak(said), respond=respond)
+
+    def _open_node(self, said: tuple[str, ...], respond: bool) -> NodeConfig:
+        """Open mode: one node where every function stays on offer and none moves the call on."""
+        node = OPEN_NODE
+        self.state.node, self.state.tool_pending = node.id, None
+        self.state.visits[node.id] += 1
+        self.emit("step", id=node.id, name=node.name, kind=node.type)
+        return self._config(node, self._open_functions(), self._speak(said), respond)
+
+    def _open_functions(self) -> list[FlowsFunctionSchema]:
+        fields = {f.name: f for n in self.spec.workflow.nodes if n.type in COLLECTS for f in n.fields or []}
+        nodes = [n for n in self.spec.workflow.nodes if n.type in USES_TOOL and n.tool]
+        stepped = [self.spec.usable_tool(n.tool) for n in nodes]
+        tools = {t.id: t for t in [*stepped, *assigned_tools(self.spec)] if t and tool_role(t) != "record"}
+        functions = [self._open_save_function(list(fields.values()))] if fields else []
+        functions += [self._assigned_function(t, hold=True) for t in tools.values()]
+        return _unique_names([*functions, self._hang_up_function()])
+
+    def _open_save_function(self, fields) -> FlowsFunctionSchema:
+        """save_details over every collection step's fields, all optional; later values overwrite."""
+
+        async def handler(args, flow_manager):
+            given = {k: v for k, v in args.items() if k in {f.name for f in fields} and v not in (None, "")}
+            self.state.collected.update(given)
+            self.emit("collected", fields=given)
+            return {"saved": sorted(given)}, None
+
+        return FlowsFunctionSchema(
+            name="save_details",
+            description="Call whenever the caller gives or corrects any of: "
+            f"{', '.join(f.name for f in fields)}. Pass only what they said.",
+            properties={
+                f.name: {
+                    "type": "number" if f.type == "number" else "string",
+                    "description": f"{f.description} ({f.type})",
+                }
+                for f in fields
+            },
+            required=[],
+            handler=handler,
+        )
 
     @staticmethod
     def _pends(node: WorkflowNode):
@@ -244,7 +338,7 @@ class CallFlow:
         self.state.node = node.id
         pending = self._pends(node)  # a tool the spec lacks can't run: recorded as failed
         self.state.tool_pending = node.tool if pending else None
-        if pending and not self.spec.tool(node.tool):
+        if pending and not self.spec.usable_tool(node.tool):
             error = "The tool isn't set up."
             self.emit("tool", tool=node.tool, name=node.tool, input={}, ok=False, error=error, ms=0)
         self.emit("step", id=node.id, name=node.name, kind=node.type)
@@ -292,7 +386,7 @@ class CallFlow:
         edges = self.spec.edges_from(node.id)
         nxt = self._edge(node, "next")
         functions = []
-        if node.type in USES_TOOL and node.tool and (tool := self.spec.tool(node.tool)):
+        if node.type in USES_TOOL and node.tool and (tool := self.spec.usable_tool(node.tool)):
             functions.append(self._tool_function(node, tool, nxt))
         elif node.type in COLLECTS and node.fields:
             functions.append(self._collect_function(node, nxt))
@@ -314,7 +408,7 @@ class CallFlow:
         if node.type not in ("call_start", "call_ending", "human_handoff"):
             functions += [self._assigned_function(t) for t in assigned_tools(self.spec, node)]
             functions += [self._jump(step) for step, _ in jump_steps(self.spec, node)]
-        if ran or not (self._pends(node) and self.spec.tool(node.tool)):
+        if ran or not (self._pends(node) and self.spec.usable_tool(node.tool)):
             functions.append(self._hang_up_function())
         return _unique_names(functions)
 
@@ -401,20 +495,25 @@ class CallFlow:
 
         return self._tool_schema(tool, handler, node.timeout_secs)
 
-    def _assigned_function(self, tool) -> FlowsFunctionSchema:
-        """A tool the owner assigned (Tools page), callable at every step: the call stays in the step."""
+    def _assigned_function(self, tool, hold: bool = False) -> FlowsFunctionSchema:
+        """A tool the owner assigned (Tools page), callable at every step: the call stays in the step.
+        `hold` (open mode): a write is held until the caller says yes."""
 
         async def handler(args, flow_manager):
-            outcome = await self._run(tool, args)
+            outcome = await self._run(tool, args, hold)
+            if outcome.get("held"):
+                return outcome, None
             if outcome.get("needs_confirmation"):
                 return self._ask(outcome), None
+            if hold:  # the next reply tells the caller what it did first
+                self.state.tool_outcome, self.state.tool_read = True, is_read(tool)
             if outcome.get("ok"):
                 return {"ok": True, "result": outcome.get("result")}, None
             return {"ok": False, "error": outcome.get("error") or "The tool didn't work."}, None
 
-        return self._tool_schema(tool, handler, None)
+        return self._tool_schema(tool, handler, None, hold)
 
-    def _tool_schema(self, tool, handler, timeout_secs) -> FlowsFunctionSchema:
+    def _tool_schema(self, tool, handler, timeout_secs, open_: bool = False) -> FlowsFunctionSchema:
         schema = tool.input_schema.model_dump()
         properties = {k: v for k, v in schema.get("properties", {}).items() if k not in RUNTIME_FIELDS}
         description = (
@@ -422,6 +521,8 @@ class CallFlow:
             if tool.trigger_guidance
             else tool.description
         )
+        if open_ and tool_role(tool) == "offer":
+            description += EXTRA_NOTE
         # Dates and times are the business's, resolved from today's date in the prompt.
         if "timeZone" in properties:
             zone = self.spec.handoff.timezone if self.spec.handoff else "Asia/Kolkata"
@@ -445,9 +546,35 @@ class CallFlow:
     # the first call returns needs_confirmation and a proposal id, which only this trusted code keeps. It
     # sends caller_confirmed + that id on a retry of the SAME input once a NEW caller turn was heard since
     # the proposal came back. The model never sees the id and has no field to set the flag.
-    async def _run(self, tool, args: dict[str, Any]) -> dict[str, Any]:
+    # Open mode holds every other write in code (`hold`): the first call only returns the details; the same
+    # tool and input again after a new caller turn runs it, any other input is a new hold.
+    async def _run(self, tool, args: dict[str, Any], hold: bool = False) -> dict[str, Any]:
         args = {k: v for k, v in args.items() if k not in RUNTIME_FIELDS}
         ident = (tool.id, json.dumps(args, sort_keys=True, separators=(",", ":"), default=str))
+        if hold:
+            self._settle(ident)
+        offer = hold and tool_role(tool) == "offer"
+        if offer and not is_read(tool):
+            if self._request_ok and not self._held and tool.id not in self._offers:
+                self._offers[tool.id] = "asked"  # a proactive extra, not one the caller asked for
+            if self._offers.get(tool.id) == "asked" and self._asked.get(tool.id, (None,))[0] != ident:
+                self._asked[tool.id] = (ident, self.state.heard_turns)
+        asked = self._asked.get(tool.id)
+        yes = bool(offer and asked and asked[0] == ident and self.state.heard_turns > asked[1])
+        if yes and self._held and self._held[0] == ident:
+            self._held = None  # an offer's own yes needs no hold (another write may have taken the slot)
+        if hold and not yes and not is_read(tool) and tool.confirmation_mode != "caller_confirmation":
+            if not self._held or self._held[0] != ident:
+                self._held = (ident, self.state.heard_turns)
+            if self.state.heard_turns <= self._held[1]:
+                summary = f"{tool.name}: " + ", ".join(f"{k}: {v}" for k, v in args.items())
+                self.state.waiting = summary
+                self.emit(
+                    "tool", tool=tool.id, name=tool.name, input=args, ok=False, error=HELD_NOTE, ms=0,
+                    needs_confirmation=True,
+                )  # fmt: skip
+                return {"held": True, "summary": summary, "next": OFFER_NEXT if offer else HELD_NEXT}
+            self._held = None
         confirmation = None
         proposal = self._proposals.pop(ident, None)
         if proposal and self.state.heard_turns > proposal[1]:
@@ -462,6 +589,10 @@ class CallFlow:
             outcome = {"ok": False, "retryable": False, "error": f"The tool failed ({type(error).__name__})."}
         finally:
             self._acting -= write
+        if outcome.get("needs_confirmation"):
+            self.state.waiting = f"{tool.name}: {outcome.get('summary') or args}"
+        elif write:
+            self.state.waiting = None
         if outcome.get("needs_confirmation") and outcome.get("proposal_id"):
             self._proposals[ident] = (outcome["proposal_id"], self.state.heard_turns)
         elif not outcome.get("ok") and outcome.get("retryable") is not False:
@@ -480,6 +611,11 @@ class CallFlow:
         )
         if write and not outcome.get("needs_confirmation"):
             self._wrote_at = len(self.events)
+        if hold and not outcome.get("needs_confirmation"):
+            if self._offers.get(tool.id) == "asked":
+                self._offers[tool.id] = "done" if outcome.get("ok") else "failed"
+                self._asked.pop(tool.id, None)
+            self._request_ok |= bool(outcome.get("ok")) and tool_role(tool) == "request" and write
         return outcome
 
     @staticmethod
@@ -517,14 +653,15 @@ class CallFlow:
                 return {"ended": False, "next": "Tell the caller the action's result first."}, None
             silent = not (self.state.ended or self.reply_spoke())
             line = [DEFAULT_LINES["call_ending"][self.state.language]] if silent else []
-            self._hung_up = self._final(line, None)
+            self._hung_up = self._final(line, "ended" if self.spec.open_mode else None)
             return None, self._hung_up
 
         return FlowsFunctionSchema(
             name="end_call",
-            description="Hang up. Call only when the caller clearly wants to finish (goodbye, “that's all”, "
-            "“nothing else”, “cut the call”, in any language); a plain “no” to a question isn't that. Say "
-            "one short goodbye in the same reply, asking nothing.",
+            description=END_CALL_DONE
+            + (END_CALL_UNINTERESTED if self.spec.end_uninterested else "")
+            + END_CALL_REST
+            + ("" if self.spec.end_uninterested else END_CALL_OFFER_FIRST),
             properties={},
             required=[],
             handler=handler,
@@ -565,7 +702,7 @@ class CallFlow:
             self.emit("handoff_failed", reason=result.reason)
             return {"transferred": False, "say": transfer_failed_line(self.spec)}, None
         self.emit("handoff_succeeded", team=handoff.team)
-        node = self.spec.node(self.state.node) if self.state.node else None
+        node = self.node() if self.state.node else None
         line = node.say if node and node.type == "human_handoff" else None
         return {"transferred": True}, self._final(
             [line or DEFAULT_LINES["human_handoff"][self.state.language]], "handoff"

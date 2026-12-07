@@ -33,12 +33,13 @@ import {
 import { getAgent } from "@/server/agents/agents";
 import { OUTCOMES } from "@/server/calls/filters";
 import { requireOrg } from "@/server/tenancy";
+import { canManage } from "@/server/workspace";
+import { OutcomeFieldsForm } from "@/app/(app)/agents/[id]/(employee)/outcomes/outcome-fields-form";
+import { outcomeFieldsOf } from "@/lib/outcome-fields";
 
 export const metadata: Metadata = { title: "Outcomes" };
 
 const AFTER = { summary: "Summary", webhook: "Webhook", tool: "Action" };
-
-type Property = { type?: string; description?: string };
 
 export default function OutcomesPage({
   params,
@@ -64,7 +65,8 @@ async function Outcomes({
   const { id } = await params;
   const parsed = z.uuid().safeParse(id);
   if (!parsed.success) notFound();
-  const found = await getAgent(await requireOrg(), parsed.data);
+  const scope = await requireOrg();
+  const found = await getAgent(scope, parsed.data);
   if (!found) notFound();
   const { spec } = found;
   const base = `/agents/${id}`;
@@ -89,10 +91,6 @@ async function Outcomes({
 
   const collected = spec.workflow.nodes.flatMap((node) =>
     (node.fields ?? []).map((field) => ({ ...field, step: node.name })),
-  );
-  const recorded = Object.entries(
-    (spec.outcome_schema.properties as Record<string, Property> | undefined) ??
-      {},
   );
 
   return (
@@ -164,27 +162,11 @@ async function Outcomes({
           <CardHeader>
             <CardTitle>What it records at the end</CardTitle>
           </CardHeader>
-          {recorded.length ? (
-            <CardRows>
-              {recorded.map(([name, p]) => (
-                <li key={name} className="grid gap-0.5">
-                  <span>
-                    <span className="font-mono text-xs">{name}</span>
-                    {p.type && (
-                      <span className="text-muted-foreground"> · {p.type}</span>
-                    )}
-                  </span>
-                  {p.description && (
-                    <span className="text-muted-foreground">
-                      {p.description}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </CardRows>
-          ) : (
-            <p className="p-4 text-muted-foreground">Nothing recorded.</p>
-          )}
+          <OutcomeFieldsForm
+            agentId={id}
+            initial={outcomeFieldsOf(spec.outcome_schema)}
+            editable={canManage(scope)}
+          />
         </Card>
 
         <Card>

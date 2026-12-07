@@ -16,6 +16,8 @@ import {
 } from "@/lib/improvements";
 import { RUBRIC, type RubricItem } from "@/lib/quality";
 
+const TOOL_ROLES = ["request", "offer", "record"] as const;
+
 // What the application AI returns, as structured output. These shapes follow the API's structured
 // output rules (every object closed, no open-ended maps), so tool inputs and the call outcome are
 // lists of fields here; toAgentSpec() turns them into the agent spec's JSON Schemas.
@@ -190,6 +192,7 @@ export const Draft = z.object({
       id: z.string(),
       name: z.string(),
       description: z.string(),
+      role: z.enum(TOOL_ROLES),
       parameters: z.array(Param),
     }),
   ),
@@ -341,6 +344,7 @@ export const GeneratedAgent = z.object({
       id: line(),
       name: line(),
       description: line(),
+      role: oneOf(TOOL_ROLES, "request"),
       parameters: params(),
     }),
   ),
@@ -465,6 +469,7 @@ export function toAgentSpec(
       description: t.description,
       input_schema: objectSchema(t.parameters),
       integration_id: null,
+      role: t.role,
     })),
     guardrails: draft.guardrails,
     escalation_rules: draft.escalation_rules.map((r) => ({
@@ -483,6 +488,13 @@ export function toAgentSpec(
 /** A call's summary for the business (src/server/calls/). */
 export const CallSummary = z.object({
   summary: z.string().describe("Two or three plain sentences in English"),
+});
+
+/** The summary plus, when the agent has record actions, the AI's input for each (a JSON string: strict schemas have no open objects). */
+export const CallSummaryWithRecords = CallSummary.extend({
+  record_inputs: z.array(
+    z.object({ tool: z.string(), input_json: z.string() }),
+  ),
 });
 
 /** One of the AI's quality verdicts on a call (lib/quality.ts), with its evidence. */

@@ -592,7 +592,7 @@ describe("fixing a flow", () => {
         problems.splice(problems.indexOf(code), 1);
       }
     }
-  });
+  }, 60_000); // 3,000 generated flows: seconds, not milliseconds
 });
 
 describe("removing steps", () => {

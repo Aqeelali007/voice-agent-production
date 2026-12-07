@@ -4,7 +4,7 @@ write step. Stubs only: no vendor is called."""
 
 from types import SimpleNamespace
 
-from tests.fakes import SPEC, FakeApi
+from tests.fakes import SPEC, FakeApi, unconnected
 from voice.context import FORWARD_RULE, NO_INVENTED_OUTCOME_RULE, build_system_prompt
 from voice.flow import CallFlow
 from voice.prompts import APPROVAL_RULE, TOOL_OUTCOME_RULE, TOOL_PENDING_RULE, TOOL_READ_RULE
@@ -78,7 +78,7 @@ def test_the_write_outcome_rule_says_done_only_on_ok_and_offers_listed_open_time
 
 
 def test_forward_and_no_invented_outcome_rules_sit_in_conversational_steps_not_tool_steps():
-    plain = spec_with(calendar_steps=False)
+    plain = unconnected(spec_with(calendar_steps=False))
     for step in ("intent", "confirm", "collect_order"):
         text = prompt(plain, step)
         assert FORWARD_RULE in text and NO_INVENTED_OUTCOME_RULE in text and "approval" not in text

@@ -18,9 +18,11 @@ Run: uv run python -m voice.bot -t webrtc
 """
 
 import asyncio
+import json
 import logging
 import re
 import time
+from contextlib import asynccontextmanager
 from time import monotonic
 
 from dotenv import load_dotenv
@@ -38,6 +40,7 @@ from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPI
 from pipecat.workers.runner import WorkerRunner
 
 from voice import voicelink
+from voice.ambience import make_ambience_mixer
 from voice.ending import PipelineHangup, enforce_call_limit
 from voice.flow import CallFlow, choose_language
 from voice.handoff import Transfer
@@ -78,6 +81,12 @@ def hide_query_strings() -> None:
         logger_ = logging.getLogger(name)
         if not any(isinstance(f, HideQueryStrings) for f in logger_.filters):
             logger_.addFilter(HideQueryStrings())
+
+
+LIVE_RUNS: set["CallRun"] = set()  # calls running in this process, ended and reported when it stops
+SAVE_EVERY_SECS = 5  # the call so far is saved at most this often while it changes
+STOPPED = "voice service stopped"
+SHUTDOWN_SECS = 10  # how long a stopping service waits for its calls' reports
 
 
 class CallRun:
@@ -125,6 +134,9 @@ class CallRun:
         self.started: list[asyncio.Task] = []  # the call's start, reported when the caller connects
         self.over = asyncio.Event()  # the call has ended: no more attempts to report its start
         self.phone = False
+        self.stopped: str | None = None  # why the service ended this call, for its failure reason
+        self.reported = asyncio.Event()  # the end report was sent (or given up on)
+        self.save_now = asyncio.Event()  # the caller left: save the call so far at once
         # When the transport connected, and when the connection ended, whichever says so first: the caller's
         # side closing it, the pipeline finishing (our stop is sent and the socket closed, before any clearing
         # up), or the run ending.
@@ -145,6 +157,32 @@ class CallRun:
         start = self.api.start_call(mode, *([channel] if channel else []), stop=self.over)
         self.started.append(asyncio.create_task(start))
         self.tasks.append(asyncio.create_task(self._time_call(time.time())))
+        self.tasks.append(asyncio.create_task(self._save_progress()))
+
+    def _snapshot(self) -> dict:
+        state = self.call.state
+        return {"language": state.language, "collected": state.collected, "events": self.call.events}
+
+    async def _save_progress(self) -> None:
+        """While the call runs, saves what happened so far (PUT /api/runtime/call, which never ends the call)
+        when it changed, at most every SAVE_EVERY_SECS and at once when the caller leaves, so a crash or a
+        killed service still leaves the transcript. The end report replaces it. Best effort."""
+        await asyncio.wait(self.started)  # the dashboard has the call's row only after its start
+        saved = None
+        while True:
+            try:
+                await asyncio.wait_for(self.save_now.wait(), SAVE_EVERY_SECS)
+            except TimeoutError:
+                pass
+            self.save_now.clear()
+            try:
+                snapshot = self._snapshot()
+                key = json.dumps(snapshot, sort_keys=True, default=str)
+                if key != saved:
+                    await self.api.report_call("PUT", snapshot)
+                    saved = key
+            except Exception as error:  # a value JSON can't hold: the end report will say
+                logger.warning(f"call progress not saved: {type(error).__name__}")
 
     def _disconnected(self) -> None:
         if self.disconnected_at is None:
@@ -173,6 +211,7 @@ class CallRun:
 
     async def left(self) -> None:
         self._disconnected()
+        self.save_now.set()
         self.call.end(None)  # the caller left, unless the call's end was already decided
         logger.info(f"client disconnected, outcome: {self.call.state.outcome or 'hung up'}")
         await self.hangup.cancel()
@@ -183,40 +222,86 @@ class CallRun:
         report says how long it was connected, so it can be charged if its start report was lost. An attempt
         at that still in flight finishes first (within seconds), so it doesn't arrive after the end."""
         failure = None
+        LIVE_RUNS.add(self)
         try:
             await WorkerRunner(handle_sigint=handle_sigint).run(self.worker)
         except Exception as error:
             failure = str(error)
             raise
         finally:
+            if asyncio.current_task().cancelling():  # cancelled, even if the runner swallowed it
+                self.stopped = self.stopped or STOPPED
+            LIVE_RUNS.discard(self)
             self._disconnected()
             self.over.set()
             for task in self.tasks:
                 task.cancel()
+            try:
+                # shielded: a second cancel (the loop closing) doesn't drop the report
+                await asyncio.shield(asyncio.ensure_future(self._report(failure, before_report)))
+            finally:
+                self.reported.set()
+
+    async def _report(self, failure: str | None, before_report) -> None:
+        """The end report. Every step is guarded: whatever fails, the report is still tried."""
+        try:
             if before_report:
                 await before_report()
-            if self.started:  # the call started: report how it ended and what happened in it
-                await asyncio.wait(self.started)
-                call = self.call
-                record = {
-                    "status": "failed" if failure else "ended",
-                    "language": call.state.language,
-                    "outcome": call.state.outcome,
-                    "collected": call.state.collected,
-                    "events": call.events,
-                    "latency": self.latency.turns,
-                    "failure_reason": failure,
-                }
-                if self.phone:
-                    # never negative, even if the connection's event came after the end's: it would be refused
-                    seconds = max(0.0, (self.disconnected_at or 0.0) - (self.connected_at or 0.0))
-                    record["connected_seconds"] = round(seconds, 3)
-                saved = await self.api.report_call("PATCH", record)
-                if self.phone and saved is None and self.started[0].result() is None:
-                    logger.warning(
-                        f"call {self.call_id}: neither its start nor its end could be reported, "
-                        "so it may not be charged"
-                    )
+        except Exception as error:
+            logger.warning(f"call {self.call_id}: before the end report: {type(error).__name__}")
+        if not self.started:  # the call never connected: nothing was started, so nothing to end
+            return
+        try:
+            await asyncio.wait(self.started)
+            call = self.call
+            record = {
+                "status": "failed" if failure else "ended",
+                "language": call.state.language,
+                "outcome": call.state.outcome,
+                "collected": call.state.collected,
+                "events": call.events,
+                "latency": self.latency.turns,
+                "failure_reason": failure or self.stopped,
+            }
+            if self.phone:
+                # never negative, even if the connection's event came after the end's: it would be refused
+                seconds = max(0.0, (self.disconnected_at or 0.0) - (self.connected_at or 0.0))
+                record["connected_seconds"] = round(seconds, 3)
+            saved = await self.api.report_call("PATCH", record)
+            if self.phone and saved is None and self.started[0].result() is None:
+                logger.warning(
+                    f"call {self.call_id}: neither its start nor its end could be reported, "
+                    "so it may not be charged"
+                )
+        except Exception as error:
+            logger.warning(f"call {self.call_id}: end report failed: {type(error).__name__}")
+
+
+async def stop_calls(wait: float = SHUTDOWN_SECS) -> None:
+    """The service is stopping: ends every running call with a clear reason and waits (up to `wait`) for
+    their end reports, so none vanishes. Run from the server's shutdown."""
+    runs = list(LIVE_RUNS)
+    for run in runs:
+        run.stopped = run.stopped or STOPPED
+    await asyncio.gather(*(run.hangup.cancel() for run in runs), return_exceptions=True)
+    if runs:
+        await asyncio.wait([asyncio.ensure_future(r.reported.wait()) for r in runs], timeout=wait)
+
+
+def add_shutdown_hook(app: FastAPI) -> None:
+    """Runs stop_calls when the server stops, around whatever lifespan the app has (this FastAPI has no
+    on_event/add_event_handler; Pipecat's runner adds its own lifespans around this one)."""
+    inner = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with inner(app):
+            try:
+                yield
+            finally:
+                await stop_calls()
+
+    app.router.lifespan_context = lifespan
 
 
 async def bot(runner_args: RunnerArguments):
@@ -236,7 +321,13 @@ async def bot(runner_args: RunnerArguments):
 
     transport = await create_transport(
         runner_args,
-        {"webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True)},
+        {
+            "webrtc": lambda: TransportParams(
+                audio_in_enabled=True,
+                audio_out_enabled=True,
+                audio_out_mixer=make_ambience_mixer(spec.voice.ambience),
+            )
+        },
     )
     run = CallRun(
         api, spec, facts, transport, **({"stt": IdentityFilter(), "tts": TextOnlyTTS()} if text_mode else {})
@@ -376,7 +467,12 @@ async def _phone_call(
     serializer = VoiceLinkFrameSerializer(stream) if link else VobizFrameSerializer(stream)
     transport = FastAPIWebsocketTransport(
         websocket,
-        FastAPIWebsocketParams(audio_in_enabled=True, audio_out_enabled=True, serializer=serializer),
+        FastAPIWebsocketParams(
+            audio_in_enabled=True,
+            audio_out_enabled=True,
+            serializer=serializer,
+            audio_out_mixer=make_ambience_mixer(spec.voice.ambience),
+        ),
     )
     transfer = None if link else VobizTransfer(api)  # VoiceLink can't transfer: the flow offers no person
     call_id = str(session.get("call") or session.get("sid"))
@@ -461,6 +557,7 @@ if __name__ == "__main__":
     from voice.talk_page import add_talk_page
 
     add_talk_page(app)  # before main(), so our /client mount comes ahead of the runner's prebuilt one
+    add_shutdown_hook(app)  # in-flight calls end and report (voice service stopped)
     add_health_route(app)  # the dashboard's readiness check when it approves a version (voice/health.py)
     add_vobiz_route(app)  # phone calls: Vobiz's media stream (voice/vobiz.py)
     add_voicelink_route(app)  # phone calls: VoiceLink's media stream (voice/voicelink.py)

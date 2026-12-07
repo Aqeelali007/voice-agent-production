@@ -41,6 +41,7 @@ const CUSTOMER = "+919848012345";
 
 let leads: Record<string, unknown>[] = [];
 let leadStatus = 200;
+let runtimeDown = false;
 let leadWants: RegExp | undefined; // the only did_number form VoiceLink knows
 let routeCalls: { method: string; path: string; body?: unknown }[] = [];
 let bots: unknown[] = [];
@@ -59,6 +60,7 @@ beforeEach(() => {
   leads = [];
   leadStatus = 200;
   leadWants = undefined;
+  runtimeDown = false;
   routeCalls = [];
   bots = [];
   routes = [];
@@ -67,6 +69,10 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string, init?: RequestInit) => {
+      if (new URL(input).host === "voice.example.com")
+        return runtimeDown
+          ? Promise.reject(new TypeError("fetch failed"))
+          : Response.json({ status: "ok" });
       const path = new URL(input).pathname.replace("/api/v1", "");
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       if (path === "/auth/login") return ok({ access_token: "tok-0123456789" });
@@ -330,7 +336,7 @@ describe("connect: an incoming call", () => {
     await refused({ ...connectBody(l), extra: 1 });
     await refused({
       ...connectBody(l),
-      workspace: `${wsTicket(l).slice(0, -1)}x`,
+      workspace: `${wsTicket(l).slice(0, -1)}${wsTicket(l).endsWith("x") ? "y" : "x"}`,
     }); // tampered
     await refused({ ...connectBody(l), workspace: wsTicket(other) }); // a number of another workspace
     await refused(connectBody(l, randomUUID(), { to: "919000000001" })); // unknown number
@@ -425,18 +431,18 @@ describe("end of call", () => {
     const l = await line();
     const a = await answered(l);
     const url = new URL(a.json.webhook_url);
+    const t = wsTicket(l);
+    const tampered = `${t.slice(0, -1)}${t.endsWith("x") ? "y" : "x"}`;
     for (const query of [
       "",
-      `?w=${wsTicket(l).slice(0, -1)}x`,
+      `?w=${tampered}`,
       `?w=${wsTicket(await line())}`, // another workspace's own ticket: it finds no call of ours there
     ]) {
       const r = await status(
         post(url.pathname, { callId: a.callId }, { query }),
       );
       expect(r.status).toBe(
-        query.endsWith(wsTicket(l)) || query === "" || query.endsWith("x")
-          ? 401
-          : 200,
+        query === "" || query.endsWith(tampered) ? 401 : 200,
       );
     }
     expect(
@@ -525,6 +531,13 @@ describe("outbound", () => {
     expect(leads[0]).toHaveProperty("client_id");
   });
 
+  test("a voice address that doesn't answer is said plainly and nothing is dialled", async () => {
+    const l = await line();
+    runtimeDown = true;
+    expect((await place(l)).error).toContain("RUNTIME_PUBLIC_URL");
+    expect(leads).toHaveLength(0);
+  });
+
   test("add_lead gets a 10-digit customer, country code 91 and short ticket addresses; the runtime trades the ticket for a token", async () => {
     const l = await line();
     const placed = await place(l);
@@ -571,8 +584,13 @@ describe("outbound", () => {
       401,
     );
     expect(
-      (await connect(post(CONNECT, { ticket: `${ticket.slice(0, -1)}x` })))
-        .status,
+      (
+        await connect(
+          post(CONNECT, {
+            ticket: `${ticket.slice(0, -1)}${ticket.endsWith("x") ? "y" : "x"}`,
+          }),
+        )
+      ).status,
     ).toBe(401);
   });
 

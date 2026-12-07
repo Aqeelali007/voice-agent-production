@@ -48,8 +48,7 @@ def assistant(text, **extra):
 
 def context_size(messages):
     return sum(
-        len(message.get("content") or "")
-        + len(json.dumps(message["tool_calls"]))
+        len(message.get("content") or "") + len(json.dumps(message["tool_calls"]))
         if message.get("tool_calls")
         else len(message.get("content") or "")
         for message in messages
@@ -93,7 +92,7 @@ def test_the_step_task_follows_the_step():
 def test_without_facts_or_collected_details_it_says_so():
     text = prompt(facts=[])
     assert NO_FACTS in text
-    assert "## The caller has given" not in text
+    assert "Details the caller gave" not in text
 
 
 def test_language_rules_follow_the_agent_policy():
@@ -101,6 +100,8 @@ def test_language_rules_follow_the_agent_policy():
     assert language_rules(SPEC, "te-IN") == [
         "If the caller starts in Indian English, call set_language first, then reply in it.",
         "If the caller switches to or asks for Indian English, call set_language first.",
+        "Switch only on a real sentence in the other language or a request for it: never on a greeting, "
+        "a name, yes or no, okay, or an English word written in another script (हॅलो, ఓకే).",
         "Keep the English words callers use (brand names, numbers, technical terms) as they are.",
     ]
     fixed = SPEC.model_copy(
@@ -276,7 +277,7 @@ async def test_everything_else_stays_with_a_saved_prompt(handoff, escalation, pe
         f"## A person\n- {person}",
         f"## Now\nYou're at the step “{SPEC.node('fetch_status').name}”.",
         "Call run_check_delivery_status now",
-        "## The caller has given\n- phone: 98480 12345",
+        "## This call so far\nDetails the caller gave:\n- phone: 98480 12345",
         "## This reply\n- Your last replies began with “Sure, let me”",
     ]
     positions = [messages[0]["content"].index(part) for part in parts]

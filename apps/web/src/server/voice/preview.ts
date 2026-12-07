@@ -2,6 +2,7 @@ import type { Language } from "@voice/agent-config";
 
 import { env } from "@/env";
 import { sarvamModel, type Voice, voiceProblem } from "@/lib/voice-settings";
+import { polishPcm } from "@/server/voice/polish";
 
 // A short sample in the agent's language, spoken by the chosen voice with its settings, so the user hears
 // it before saving. Made on the server: the Sarvam key never reaches the browser.
@@ -20,6 +21,36 @@ const SAMPLES: Record<Language, string> = {
 // Each preview costs Sarvam credits and people replay the same one, so recent ones are kept in memory.
 const cache = new Map<string, Uint8Array>();
 const CACHED = 50;
+
+// The voice filter on the samples of a PCM 16-bit mono 8 kHz WAV; anything else is returned as it came.
+function polishWav(wav: Buffer): Buffer {
+  if (wav.length < 12 || wav.toString("latin1", 0, 4) !== "RIFF") return wav;
+  let pcm = false;
+  for (let at = 12; at + 8 <= wav.length;) {
+    const id = wav.toString("latin1", at, at + 4);
+    const size = wav.readUInt32LE(at + 4);
+    const body = at + 8;
+    if (id === "fmt " && body + 16 <= wav.length)
+      pcm =
+        wav.readUInt16LE(body) === 1 && // PCM
+        wav.readUInt16LE(body + 2) === 1 && // mono
+        wav.readUInt32LE(body + 4) === SAMPLE_RATE &&
+        wav.readUInt16LE(body + 14) === 16;
+    if (id === "data") {
+      if (!pcm) return wav;
+      // streamed WAVs may claim a size past the end
+      const bytes = Math.min(size, wav.length - body) & ~1;
+      const samples = new Int16Array(bytes / 2);
+      for (let i = 0; i < samples.length; i++)
+        samples[i] = wav.readInt16LE(body + 2 * i);
+      const out = Buffer.from(wav);
+      polishPcm(samples).forEach((v, i) => out.writeInt16LE(v, body + 2 * i));
+      return out;
+    }
+    at = body + size + (size % 2);
+  }
+  return wav;
+}
 
 export type Preview = { audio: Uint8Array } | { error: string; status: number };
 
@@ -42,6 +73,7 @@ export async function previewVoice(
     voice.pitch,
     voice.expressiveness,
     language,
+    voice.polish === true,
   ]);
   const cached = cache.get(id);
   if (cached) return { audio: cached };
@@ -102,7 +134,8 @@ export async function previewVoice(
   if (!audios?.[0])
     return { error: "Sarvam sent no audio. Please try again.", status: 502 };
 
-  const audio = Buffer.from(audios[0], "base64"); // a WAV file
+  let audio: Buffer = Buffer.from(audios[0], "base64"); // a WAV file
+  if (voice.polish === true) audio = polishWav(audio);
   cache.set(id, audio);
   if (cache.size > CACHED) cache.delete(cache.keys().next().value!);
   return { audio };

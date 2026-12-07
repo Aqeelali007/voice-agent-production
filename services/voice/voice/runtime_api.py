@@ -27,7 +27,7 @@ HANGUP_TIMEOUT_SECS = 5  # a safeguard: the call is already ending
 # A call's start (POST) and end (PATCH) reports: each attempt's time limit, then the wait before each retry.
 # At most 10 and 18 seconds in all; the dashboard relies on an end report coming, if at all, within 2 minutes
 # of its session's end (apps/web/src/server/telephony/call-minutes.ts).
-REPORTS = {"POST": (3, (0.25, 0.75)), "PATCH": (5, (1, 2))}
+REPORTS = {"POST": (3, (0.25, 0.75)), "PATCH": (5, (1, 2)), "PUT": (3, ())}  # PUT: progress, not retried
 
 
 class SessionError(Exception):

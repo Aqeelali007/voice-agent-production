@@ -1,12 +1,13 @@
 "use client";
 
-import type { Tool } from "@voice/agent-config";
+import { type Tool, toolRole } from "@voice/agent-config";
 import { useState, useTransition } from "react";
 
 import {
   connectToolsAction,
   mapToolsAction,
 } from "@/app/(app)/agents/[id]/tools/actions";
+import { RoleSelect } from "@/app/(app)/agents/[id]/tools/role-select";
 import { FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -177,6 +178,12 @@ export function ToolsForm({
                     </NativeSelect>
                   )}
                 </FormField>
+                <RoleSelect
+                  agentId={agentId}
+                  toolId={tool.id}
+                  role={toolRole(tool)}
+                  isDefault={!tool.role}
+                />
                 {!current && (
                   <p className="text-xs text-muted-foreground">
                     Not connected: the agent can&apos;t use this until you

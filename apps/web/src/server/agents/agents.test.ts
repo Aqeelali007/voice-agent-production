@@ -22,7 +22,9 @@ import {
   writeDraft,
 } from "@/server/agents/agents";
 import { connectTools } from "@/server/agents/tools";
-import { saveVoice } from "@/server/agents/voice";
+import { saveOutcomeFields } from "@/server/agents/outcome";
+import { saveVoice, switchToFlexible } from "@/server/agents/voice";
+import { addField, updateField } from "@/lib/flow/fields";
 import { saveIntegration } from "@/server/integrations/integrations";
 import { startingOrganization } from "@/server/organizations";
 import { type OrgScope, withOrg } from "@/server/tenancy";
@@ -356,6 +358,56 @@ describe("saving an edited flow", () => {
     expect(log).toMatchObject([{ targetId: id }]);
   });
 
+  test("a background sound is saved with its volume, removed with none, and refused out of range or from a member", async () => {
+    const { scope, id } = await designed();
+    const voice = (ambience?: unknown) => ({
+      provider: "sarvam",
+      voice_id: "aarti_hi_customer",
+      speed: 1,
+      ...(ambience !== undefined && { ambience }),
+    });
+    const saved = async () => (await getAgent(scope, id))?.spec?.voice;
+    for (const sound of ["call_center", "general_store", "hotel", "office", "quiet"]) {
+      const ambience = { sound, volume: 0.25 };
+      expect(await saveVoice(scope, id, { voice: voice(ambience) })).toEqual({ problems: 0 });
+      expect((await saved())?.ambience).toEqual(ambience);
+    }
+    expect(await saveVoice(scope, id, { voice: voice() })).toEqual({ problems: 0 });
+    expect(await saved()).not.toHaveProperty("ambience");
+    for (const bad of [
+      { sound: "hotel", volume: 1.1 },
+      { sound: "hotel", volume: -0.1 },
+      { sound: "beach", volume: 0.1 },
+    ])
+      expect(await saveVoice(scope, id, { voice: voice(bad) })).toMatchObject({
+        error: expect.stringContaining("Not saved"),
+      });
+    const ambience = { sound: "office", volume: 0.1 };
+    await saveVoice(scope, id, { voice: voice(ambience) });
+    expect(
+      await saveVoice({ ...scope, role: "member" }, id, { voice: voice() }),
+    ).toEqual({ error: "Only the workspace's owners and admins can change this." });
+    expect((await saved())?.ambience).toEqual(ambience);
+  });
+
+  test("the voice filter is saved when on, and the key is gone when off", async () => {
+    const { scope, id } = await designed();
+    const voice = (polish?: unknown) => ({
+      provider: "sarvam",
+      voice_id: "aarti_hi_customer",
+      speed: 1,
+      ...(polish !== undefined && { polish }),
+    });
+    const saved = async () => (await getAgent(scope, id))?.spec?.voice;
+    expect(await saveVoice(scope, id, { voice: voice(true) })).toEqual({ problems: 0 });
+    expect((await saved())?.polish).toBe(true);
+    expect(await saveVoice(scope, id, { voice: voice() })).toEqual({ problems: 0 });
+    expect(await saved()).not.toHaveProperty("polish");
+    expect(await saveVoice(scope, id, { voice: voice("yes") })).toMatchObject({
+      error: expect.stringContaining("Not saved"),
+    });
+  });
+
   test("speech delivery (form of address, pronunciations) is saved; left at the defaults, it isn't written", async () => {
     const plain = gasSpec();
     delete plain.speech;
@@ -490,6 +542,21 @@ describe("saving an edited flow", () => {
     });
     expect(await saved()).not.toHaveProperty("call_limit");
     expect((await saved())?.handoff).toEqual(off); // kept, switched off
+
+    // Conversation: at its defaults on an agent without it nothing is written; once on, it is kept and saved.
+    const guided = { mode: "guided", end_uninterested: false };
+    expect(await save({ conversation: guided })).toEqual({ problems: 0 });
+    expect(await saved()).not.toHaveProperty("conversation");
+    const open = { mode: "open", end_uninterested: true };
+    expect(await save({ conversation: open })).toEqual({ problems: 0 });
+    expect((await saved())?.conversation).toEqual(open);
+    expect(await save({})).toEqual({ problems: 0 });
+    expect((await saved())?.conversation).toEqual(open);
+    expect(await save({ conversation: guided })).toEqual({ problems: 0 });
+    expect((await saved())?.conversation).toEqual(guided);
+    expect(await save({ conversation: { mode: "free" } })).toHaveProperty(
+      "error",
+    );
 
     for (const [bad, message] of [
       [
@@ -703,5 +770,196 @@ describe("saving an edited flow", () => {
       error: expect.any(String),
     });
     expect((await getAgent(scope, id))?.spec?.voice).toEqual(voice);
+  });
+});
+
+describe("switching to flexible conversation", () => {
+  const phoneStep = {
+    id: "ask_phone",
+    type: "information_collection",
+    name: "Ask for the number",
+    fields: [
+      { name: "phone", type: "string", description: "Phone", required: true },
+    ],
+  };
+  const guided = () => {
+    const spec = gasSpec();
+    delete spec.conversation;
+    spec.tools = [];
+    spec.workflow.nodes.splice(2, 0, phoneStep as never);
+    const e = spec.workflow.edges.find(
+      (x) => x.source === "greeting" && x.kind === "next",
+    );
+    if (e) {
+      spec.workflow.edges.push({
+        id: "e_p",
+        source: "ask_phone",
+        target: e.target,
+        kind: "next",
+      });
+      e.target = "ask_phone";
+    }
+    spec.workflow.nodes.find((n) => n.type === "call_ending")!.say =
+      "Bye. Come again?";
+    return spec;
+  };
+  async function setUp() {
+    const scope = await newScope("Owner");
+    const id = await createAgent(scope);
+    await giveSpec(scope, id, guided());
+    return { scope, id };
+  }
+
+  test("sets open, strips phone asks, keeps the rest and flags the closing line", async () => {
+    const { scope, id } = await setUp();
+    const result = await switchToFlexible(scope, id);
+    expect(result).toMatchObject({
+      problems: 0,
+      flags: [expect.stringContaining("asks a question")],
+    });
+    const spec = (await getAgent(scope, id))!.spec!;
+    expect(spec.conversation).toEqual({
+      mode: "open",
+      end_uninterested: false,
+    });
+    expect(spec.workflow.nodes.some((n) => n.id === "ask_phone")).toBe(false);
+    expect(spec.workflow.nodes.some((n) => n.type === "confirmation")).toBe(
+      false,
+    );
+    expect(spec.languages).toEqual(gasSpec().languages);
+    expect(await switchToFlexible(scope, id)).toMatchObject({
+      error: expect.any(String),
+    });
+  });
+
+  test("only owners and admins can switch", async () => {
+    const { scope, id } = await setUp();
+    expect(
+      await switchToFlexible({ ...scope, role: "member" }, id),
+    ).toMatchObject({
+      error: expect.stringContaining("owners and admins"),
+    });
+    expect((await getAgent(scope, id))!.spec!.conversation).toBeUndefined();
+  });
+});
+
+describe("editing what a call collects and records", () => {
+  async function setUp() {
+    const scope = await newScope("Owner");
+    const id = await createAgent(scope);
+    await giveSpec(scope, id, gasSpec());
+    return { scope, id };
+  }
+  const row = (name: string, extra = {}) => ({
+    name,
+    description: "About it",
+    type: "string",
+    required: false,
+    ...extra,
+  });
+  const stepWithFields = () => {
+    const spec = gasSpec();
+    return { spec, step: spec.workflow.nodes.find((n) => n.fields?.length)! };
+  };
+
+  test("a field added and edited through the flow ops is saved to the draft", async () => {
+    const { scope, id } = await setUp();
+    const { spec, step } = stepWithFields();
+    const last = step.fields!.length;
+    let w = addField(spec.workflow, step.id);
+    w = updateField(w, step.id, last, {
+      name: "Alternate Phone",
+      description: "Another number",
+      type: "phone",
+    });
+    expect(await saveDraftWorkflow(scope, id, w)).toMatchObject({
+      problems: expect.any(Number),
+    });
+    const saved = (await getAgent(scope, id))!.spec!.workflow.nodes.find(
+      (n) => n.id === step.id,
+    )!;
+    expect(saved.fields![last]).toEqual({
+      name: "alternate_phone",
+      description: "Another number",
+      type: "phone",
+      required: false,
+    });
+  });
+
+  test("members cannot save the call script", async () => {
+    const { scope, id } = await setUp();
+    const { spec, step } = stepWithFields();
+    const before = (await getAgent(scope, id))!.spec!.workflow;
+    expect(
+      await saveDraftWorkflow(
+        { ...scope, role: "member" },
+        id,
+        addField(spec.workflow, step.id),
+      ),
+    ).toMatchObject({ error: expect.stringContaining("owners and admins") });
+    expect((await getAgent(scope, id))!.spec!.workflow).toEqual(before);
+  });
+
+  test("a step field with no description is refused", async () => {
+    const { scope, id } = await setUp();
+    const { spec, step } = stepWithFields();
+    expect(
+      await saveDraftWorkflow(scope, id, addField(spec.workflow, step.id)),
+    ).toMatchObject({ error: expect.stringContaining("Not saved") });
+  });
+
+  test("end-of-call fields are added, edited and removed in the draft", async () => {
+    const { scope, id } = await setUp();
+    const before = (await getAgent(scope, id))!.spec!;
+    expect(
+      await saveOutcomeFields(scope, id, [
+        row("reason"),
+        row("callback", { type: "boolean", required: true }),
+      ]),
+    ).toMatchObject({ problems: expect.any(Number) });
+    const spec = (await getAgent(scope, id))!.spec!;
+    expect(spec.outcome_schema).toMatchObject({
+      type: "object",
+      properties: {
+        reason: { type: "string", description: "About it" },
+        callback: { type: "boolean" },
+      },
+      required: ["callback"],
+    });
+    expect(spec.workflow).toEqual(before.workflow);
+    await saveOutcomeFields(scope, id, [row("reason", { description: "Why" })]);
+    const props = (outcome: unknown) =>
+      Object.keys((outcome as { properties: object }).properties);
+    expect(props((await getAgent(scope, id))!.spec!.outcome_schema)).toEqual([
+      "reason",
+    ]);
+    await saveOutcomeFields(scope, id, []);
+    expect(props((await getAgent(scope, id))!.spec!.outcome_schema)).toEqual(
+      [],
+    );
+  });
+
+  test("bad names, duplicates, long text and too many fields are refused", async () => {
+    const { scope, id } = await setUp();
+    const original = (await getAgent(scope, id))!.spec!.outcome_schema;
+    for (const bad of [
+      [row("Bad Name")],
+      [row("a"), row("a")],
+      [row("a", { description: "x".repeat(301) })],
+      [row("a", { description: " " })],
+      [row("a", { type: "object" })],
+      Array.from({ length: 21 }, (_, i) => row(`f${i}`)),
+    ])
+      expect(await saveOutcomeFields(scope, id, bad)).toMatchObject({
+        error: expect.stringContaining("Not saved"),
+      });
+    expect((await getAgent(scope, id))!.spec!.outcome_schema).toEqual(original);
+  });
+
+  test("members cannot change end-of-call fields", async () => {
+    const { scope, id } = await setUp();
+    expect(
+      await saveOutcomeFields({ ...scope, role: "member" }, id, [row("a")]),
+    ).toMatchObject({ error: expect.stringContaining("owners and admins") });
   });
 });

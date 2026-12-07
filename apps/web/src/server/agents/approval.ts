@@ -163,7 +163,11 @@ function nativeToolProblem(
       (tool.action_id !== undefined && tool.action_id !== "execute") ||
       tool.connection_required !== undefined ||
       tool.confirmation_mode !== undefined ||
-      tool.idempotency_mode !== undefined ||
+      // A GET API is a lookup, so its tool may say so; nothing else.
+      (tool.idempotency_mode !== undefined &&
+        !(
+          tool.idempotency_mode === "safe_read" && connection.method === "GET"
+        )) ||
       tool.risk !== undefined
     )
       return {
@@ -285,6 +289,8 @@ function nativeAssignments(
     .filter(
       (tool) =>
         tool.integration_id &&
+        // Only a fully ready action gets a grant; the rest are skipped (and refused again at call time).
+        !nativeToolProblem(tool, connections) &&
         connections.find(
           (connection) =>
             connection.id === tool.integration_id &&
@@ -324,6 +330,9 @@ export const reviewDraft = cache(
       listDocuments(scope),
       credentialStates(scope),
     ]);
+    const connections = withCredentials(integrations, credentials);
+    const warnings =
+      version.state === "approved" ? [] : toolWarnings(spec, connections);
     const problems: ApprovalProblem[] =
       version.state === "approved"
         ? [
@@ -337,18 +346,14 @@ export const reviewDraft = cache(
               part: "flow" as const,
               text: p.message,
             })),
-            ...partProblems(
-              spec,
-              withCredentials(integrations, credentials),
-              documents,
-            ),
+            ...partProblems(spec, documents),
           ];
     if (problems.length === 0 && !approvable(agent.status))
       problems.push({
         part: "design",
         text: `An agent that's ${STATUS_INFO[agent.status].label.toLowerCase()} can't be approved.`,
       });
-    return { version, spec, integrations, documents, problems };
+    return { version, spec, integrations, documents, problems, warnings };
   },
 ); // cache(): see getAgent
 
@@ -369,23 +374,49 @@ export async function deploymentProblem(
   version: { id: string; spec: AgentSpec | null },
 ) {
   if (!version.spec) return "This version has no design.";
-  const [integrations, documents, credentials] = await Promise.all([
-    listIntegrations(scope),
-    listDocuments(scope),
-    credentialStates(scope),
-  ]);
-  const [problem] = partProblems(
-    version.spec,
-    withCredentials(integrations, credentials),
-    documents,
-  );
+  const documents = await listDocuments(scope);
+  const [problem] = partProblems(version.spec, documents);
   return problem?.text ?? (await runtimeProblem(scope, agentId, version.id));
 }
 
-/** What the version needs from the workspace and the dashboard: its voice, documents, integrations and keys. */
-function partProblems(
+/**
+ * Heads-up notes, never blockers: actions that aren't connected or ready. The agent tells callers it couldn't
+ * do them; the grants and the call-time claim (execute.ts) still refuse anything unready.
+ */
+function toolWarnings(
   spec: AgentSpec,
   integrations: ApprovalIntegration[],
+): ApprovalProblem[] {
+  const warnings: ApprovalProblem[] = [];
+  const tail = "Until then calls will say it couldn't do that.";
+  for (const tool of spec.tools) {
+    const to = integrations.find((i) => i.id === tool.integration_id);
+    if (!to)
+      warnings.push({
+        part: "tools",
+        text: `The agent can't use “${tool.name}” until it's connected; calls will say it couldn't do that.`,
+      });
+    else if (
+      to.provider === "custom_api" &&
+      to.auth !== "none" &&
+      !to.hasSecret
+    )
+      warnings.push({
+        part: "tools",
+        text: `“${to.name}” has no saved key or token, so the agent can't use “${tool.name}” yet. ${tail}`,
+      });
+    else {
+      const problem = nativeToolProblem(tool, integrations);
+      if (problem)
+        warnings.push({ part: "tools", text: `${problem.text} ${tail}` });
+    }
+  }
+  return warnings;
+}
+
+/** What the version needs from the workspace and the dashboard: its voice, documents and the runtime. */
+function partProblems(
+  spec: AgentSpec,
   documents: { id: string; fileName: string; status: string }[],
 ): ApprovalProblem[] {
   const problems: ApprovalProblem[] = [];
@@ -405,23 +436,6 @@ function partProblems(
             ? `“${doc.fileName}” couldn't be read.`
             : `“${doc.fileName}” isn't ready to search yet.`,
       });
-  }
-  for (const tool of spec.tools) {
-    const to = integrations.find((i) => i.id === tool.integration_id);
-    if (
-      !to ||
-      (to.provider === "custom_api" && to.auth !== "none" && !to.hasSecret)
-    )
-      problems.push({
-        part: "tools",
-        text: to
-          ? `“${to.name}” has no saved key or token, so “${tool.name}” can't call it.`
-          : `“${tool.name}” isn't connected to an integration.`,
-      });
-    else {
-      const problem = nativeToolProblem(tool, integrations);
-      if (problem) problems.push(problem);
-    }
   }
   if (!runtimeConfigured())
     problems.push({ part: "runtime", text: RUNTIME_HELP });
@@ -483,10 +497,6 @@ export async function approveAgent(
       })),
       liveCredentials,
     );
-    const liveProblem = now.version.spec.tools
-      .map((tool) => nativeToolProblem(tool, liveReviewConnections))
-      .find(Boolean);
-    if (liveProblem) return { problem: liveProblem.text };
     await tx
       .update(agentVersions)
       .set({
@@ -524,8 +534,6 @@ export async function approveAgent(
     return { live: live(status) };
   });
   if (frozen === "phone") return { error: PHONE_AGENT_MANAGERS_ONLY };
-  if (frozen && "problem" in frozen)
-    return { error: `Not approved: ${frozen.problem}` };
   if (!frozen)
     return {
       error: "The agent changed while it was being approved. Review it again.",

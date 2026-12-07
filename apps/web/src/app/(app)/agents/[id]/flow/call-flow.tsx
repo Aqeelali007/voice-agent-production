@@ -1,7 +1,7 @@
 "use client";
 
 import type { AgentSpec, WorkflowNode } from "@voice/agent-config";
-import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useContext, useEffect, useMemo, useState, useTransition } from "react";
 
 import { saveFlowAction } from "@/app/(app)/agents/[id]/flow/actions";
@@ -16,6 +16,14 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useConfirmLeave } from "@/hooks/use-confirm-leave";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  addField,
+  FIELD_STEPS,
+  FIELD_TYPES,
+  removeField,
+  updateField,
+} from "@/lib/flow/fields";
 import { BRANCHING, NODE_TYPE_LABELS, updateNode } from "@/lib/flow/ops";
 import {
   addCondition,
@@ -47,20 +55,31 @@ export function CallFlow({
   agentId,
   spec,
   next,
+  editable = true,
 }: {
   agentId: string;
   spec: AgentSpec;
   next: NextStep;
+  /** Only owners and admins can change the script; others see it read-only. */
+  editable?: boolean;
 }) {
   const [store] = useState(() => createFlowStore(spec));
   return (
     <FlowStoreContext value={store}>
-      <Editor agentId={agentId} next={next} />
+      <Editor agentId={agentId} next={next} editable={editable} />
     </FlowStoreContext>
   );
 }
 
-function Editor({ agentId, next }: { agentId: string; next: NextStep }) {
+function Editor({
+  agentId,
+  next,
+  editable,
+}: {
+  agentId: string;
+  next: NextStep;
+  editable: boolean;
+}) {
   const spec = useFlow((s) => s.spec);
   const phases = useMemo(() => phasesOf(spec.workflow), [spec.workflow]);
   const todos = useMemo(() => todosOf(spec), [spec]);
@@ -91,17 +110,19 @@ function Editor({ agentId, next }: { agentId: string; next: NextStep }) {
           </p>
         </CardContent>
       </Card>
-      <SaveBar agentId={agentId} problems={todos.length} />
-      <ol className="flex min-w-0 flex-col gap-3">
-        {phases.map((phase, i) => (
-          <PhaseCard
-            key={phase.id}
-            phase={phase}
-            number={i + 1}
-            todos={todos}
-          />
-        ))}
-      </ol>
+      <SaveBar agentId={agentId} problems={todos.length} editable={editable} />
+      <fieldset disabled={!editable} className="min-w-0 border-0 p-0">
+        <ol className="flex min-w-0 flex-col gap-3">
+          {phases.map((phase, i) => (
+            <PhaseCard
+              key={phase.id}
+              phase={phase}
+              number={i + 1}
+              todos={todos}
+            />
+          ))}
+        </ol>
+      </fieldset>
     </div>
   );
 }
@@ -355,6 +376,10 @@ function StepBlock({
             )}
           </FormField>
 
+          {(FIELD_STEPS.has(step.type) || !!step.fields?.length) && (
+            <StepFields step={step} />
+          )}
+
           {!NO_FAILURE.has(step.type) &&
             (failure.kind === "custom" ? (
               <p className="min-w-0 wrap-break-word [overflow-wrap:anywhere]">
@@ -435,6 +460,113 @@ function StepBlock({
         </div>
       </details>
     </li>
+  );
+}
+
+/** The details a step asks the caller for: add, edit and remove. A name is made valid on leaving the box. */
+function StepFields({ step }: { step: WorkflowNode }) {
+  const workflow = useFlow((s) => s.spec.workflow);
+  const setWorkflow = useFlow((s) => s.setWorkflow);
+  return (
+    <fieldset className="flex min-w-0 flex-col gap-2">
+      <legend className="mb-1 font-medium">What it asks for</legend>
+      {(step.fields ?? []).map((f, i) => (
+        <StepField
+          key={i}
+          id={`${step.id}-field-${i}`}
+          field={f}
+          set={(patch) => setWorkflow(updateField(workflow, step.id, i, patch))}
+          remove={() => setWorkflow(removeField(workflow, step.id, i))}
+        />
+      ))}
+      <Button
+        variant="outline"
+        size="sm"
+        className="self-start"
+        onClick={() => setWorkflow(addField(workflow, step.id))}
+      >
+        <PlusIcon aria-hidden />
+        Add detail
+      </Button>
+    </fieldset>
+  );
+}
+
+function StepField({
+  id,
+  field,
+  set,
+  remove,
+}: {
+  id: string;
+  field: NonNullable<WorkflowNode["fields"]>[number];
+  set: (patch: Partial<typeof field>) => void;
+  remove: () => void;
+}) {
+  const [typed, setTyped] = useState<string | null>(null);
+  return (
+    <div className="flex min-w-0 flex-col gap-2 rounded-md border p-2">
+      <FormField
+        id={`${id}-name`}
+        label="Name"
+        description={`Saved as ${field.name}`}
+      >
+        {(c) => (
+          <Input
+            {...c}
+            value={typed ?? field.name}
+            onChange={(e) => setTyped(e.target.value)}
+            onBlur={() => {
+              if (typed !== null) set({ name: typed });
+              setTyped(null);
+            }}
+          />
+        )}
+      </FormField>
+      <FormField
+        id={`${id}-description`}
+        label="What it is"
+        error={field.description.trim() ? undefined : "Describe this detail."}
+      >
+        {(c) => (
+          <Input
+            {...c}
+            value={field.description}
+            onChange={(e) => set({ description: e.target.value })}
+          />
+        )}
+      </FormField>
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="min-w-32 flex-1">
+          <FormField id={`${id}-type`} label="Type">
+            {(c) => (
+              <OptionsSelect
+                {...c}
+                options={FIELD_TYPES}
+                value={field.type}
+                onChange={(type) => set({ type })}
+              />
+            )}
+          </FormField>
+        </div>
+        <label className="flex items-center gap-2 py-2">
+          <Checkbox
+            checked={field.required}
+            onCheckedChange={(v) => set({ required: v === true })}
+          />
+          Required
+        </label>
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={`Remove ${field.name}`}
+          onClick={remove}
+        >
+          <Trash2Icon aria-hidden />
+          Remove
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -562,7 +694,15 @@ function Confirm({
 }
 
 /** Saving: the server validates again, settles the status and audits it. */
-function SaveBar({ agentId, problems }: { agentId: string; problems: number }) {
+function SaveBar({
+  agentId,
+  problems,
+  editable,
+}: {
+  agentId: string;
+  problems: number;
+  editable: boolean;
+}) {
   const store = useContext(FlowStoreContext)!;
   const dirty = useFlow((s) => s.dirty);
   useConfirmLeave(dirty);
@@ -611,13 +751,17 @@ function SaveBar({ agentId, problems }: { agentId: string; problems: number }) {
           result.error ? "text-destructive" : "text-muted-foreground",
         )}
       >
-        {result.error ??
-          (dirty
-            ? "Unsaved changes"
-            : (result.saved ??
-              (problems ? `${problems} to fix before review` : "No problems")))}
+        {!editable
+          ? "Only the workspace's owners and admins can change the call script."
+          : (result.error ??
+            (dirty
+              ? "Unsaved changes"
+              : (result.saved ??
+                (problems
+                  ? `${problems} to fix before review`
+                  : "No problems"))))}
       </p>
-      <Button size="sm" onClick={save} disabled={!dirty || saving}>
+      <Button size="sm" onClick={save} disabled={!editable || !dirty || saving}>
         {saving ? "Saving…" : "Save"}
       </Button>
     </div>

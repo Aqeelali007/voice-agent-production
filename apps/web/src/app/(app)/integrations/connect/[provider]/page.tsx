@@ -20,6 +20,7 @@ import {
   oauthRedirectUri,
 } from "@/server/integrations/oauth-clients";
 import { listIntegrations } from "@/server/integrations/integrations";
+import { parseColumnConfig } from "@/server/integrations/providers/google-sheets-columns";
 import { integrationSetupComplete } from "@/server/integrations/setup";
 import { requireOrg } from "@/server/tenancy";
 import { canManage } from "@/server/workspace";
@@ -265,6 +266,7 @@ export async function IntegrationConnect({
                     sheetName: strSetting(settings.sheetName),
                     range: strSetting(settings.range),
                     mapping: parseMapping(settings.columnMapping),
+                    columns: parseColumns(settings.columnConfig),
                   }}
                 />
               ) : (
@@ -371,6 +373,11 @@ function accessLabel(access: "read" | "write" | "method_dependent") {
 
 function strSetting(value: unknown) {
   return typeof value === "string" ? value : undefined;
+}
+
+function parseColumns(value: unknown) {
+  const config = parseColumnConfig(value);
+  return config && { headerRow: config.headerRow, columns: config.columns };
 }
 
 function parseMapping(value: unknown): Record<string, string> | undefined {

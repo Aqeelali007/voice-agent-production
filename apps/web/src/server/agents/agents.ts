@@ -20,6 +20,7 @@ import {
   STATUS_INFO,
 } from "@/server/agents/lifecycle";
 import { type OrgScope, type Tx, withOrg } from "@/server/tenancy";
+import { canManage } from "@/server/workspace";
 import { LANGUAGE_NAMES } from "@/lib/format";
 import { SARVAM_VOICES } from "@/server/voice-library/sarvam";
 
@@ -220,7 +221,12 @@ export const saveDraftWorkflow = (
   scope: OrgScope,
   id: string,
   workflow: unknown,
-) => saveDraft(scope, id, { workflow }, "agent.flow_edited");
+): Promise<{ error?: string; problems?: number }> =>
+  canManage(scope)
+    ? saveDraft(scope, id, { workflow }, "agent.flow_edited")
+    : Promise.resolve({
+        error: "Only the workspace's owners and admins can change this.",
+      });
 
 type SpecChanges = { [part in keyof AgentSpec]?: unknown };
 

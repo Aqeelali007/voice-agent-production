@@ -3,7 +3,7 @@
 import uuid
 from types import SimpleNamespace
 
-from tests.fakes import SPEC, FakeApi, with_handoff
+from tests.fakes import SPEC, FakeApi, unconnected, with_handoff
 from voice.context import build_system_prompt
 from voice.flow import CallFlow
 from voice.prompts import TOOL_MISSING_RULE, TOOL_OUTCOME_RULE, TOOL_PENDING_RULE
@@ -114,13 +114,7 @@ async def test_placing_an_order_retries_once_then_reaches_the_handoff_step_which
 
 
 async def test_a_tool_result_marked_not_retryable_goes_straight_to_fallback():
-    f = flow(
-        outcomes={
-            "create_order": [
-                {"ok": False, "error": "outcome unknown", "retryable": False}
-            ]
-        }
-    )
+    f = flow(outcomes={"create_order": [{"ok": False, "error": "outcome unknown", "retryable": False}]})
 
     result, handoff = await call(f.enter("place_order"), "run_create_order")
 
@@ -158,9 +152,7 @@ async def test_a_native_application_key_write_does_not_retry_an_uncertain_failur
 
 async def test_a_safe_read_keeps_its_existing_retry_behavior():
     tools = [
-        tool.model_copy(
-            update={"connection_required": True, "idempotency_mode": "safe_read"}
-        )
+        tool.model_copy(update={"connection_required": True, "idempotency_mode": "safe_read"})
         if tool.id == "create_order"
         else tool
         for tool in SPEC.tools
@@ -189,7 +181,8 @@ async def test_a_safe_read_keeps_its_existing_retry_behavior():
 
 
 async def test_a_complaint_can_escalate_and_a_confirmation_can_go_back():
-    f = CallFlow(with_handoff(), [], FakeApi())  # a person can take the call (else: test_handoff.py)
+    # a person can take the call (else: test_handoff.py)
+    f = CallFlow(with_handoff(unconnected()), [], FakeApi())
     complaint = f.enter("complaint")
     assert functions(complaint)["escalation_to_handoff"].description == "Call when Gas leak or safety risk."
 

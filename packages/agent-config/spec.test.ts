@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { AgentSpec, CallLimit, DEFAULT_SPEECH, Handoff, Speech, Tool } from "./spec";
+import { AgentSpec, CallLimit, Conversation, DEFAULT_CONVERSATION, DEFAULT_SPEECH, Handoff, INTEGRATION_ACTION_IDS, Speech, Tool, toolRole, canRecord } from "./spec";
 import { validateWorkflow } from "./workflow";
 
 const dir = join(import.meta.dirname, "fixtures", "spec");
@@ -26,6 +26,36 @@ describe("agent spec shape", () => {
     expect(AgentSpec.parse(json)).toEqual(json); // parsing adds no keys: stored specs are hashed
     expect(Speech.parse(DEFAULT_SPEECH)).toEqual(DEFAULT_SPEECH);  });
 
+  it("takes an optional voice polish (true or absent) and refuses non-booleans", () => {
+    const json = read("valid", "minimal-receptionist-hindi.json") as AgentSpec;
+    expect("polish" in AgentSpec.parse(json).voice).toBe(false);
+    const withPolish = (polish: unknown) =>
+      AgentSpec.safeParse({ ...json, voice: { ...json.voice, polish } });
+    expect(withPolish(true).success).toBe(true);
+    for (const bad of ["yes", 1, null]) expect(withPolish(bad).success).toBe(false);
+  });
+
+  it("takes an optional voice ambience, adds none, and refuses bad ones", () => {
+    const json = read("valid", "minimal-receptionist-hindi.json") as AgentSpec;
+    expect("ambience" in AgentSpec.parse(json).voice).toBe(false); // hashed: parsing adds nothing
+    const withSound = (ambience: unknown) =>
+      AgentSpec.safeParse({ ...json, voice: { ...json.voice, ambience } });
+    for (const sound of ["call_center", "general_store", "hotel", "office", "quiet"])
+      for (const volume of [0, 0.45, 1])
+        expect(withSound({ sound, volume }).success).toBe(true);
+    const ok = { sound: "hotel", volume: 0.1 };
+    expect(AgentSpec.parse({ ...json, voice: { ...json.voice, ambience: ok } }).voice.ambience).toEqual(ok);
+    for (const bad of [
+      { sound: "beach", volume: 0.1 },
+      { sound: "hotel", volume: 1.01 },
+      { sound: "hotel", volume: -0.1 },
+      { sound: "hotel" },
+      { volume: 0.1 },
+      { sound: "hotel", volume: 0.1, extra: 1 },
+    ])
+      expect(withSound(bad).success).toBe(false);
+  });
+
   it("keeps the call limit and handoff as given; a switched-off handoff needs no destination yet", () => {
     const json = read("valid", "receptionist-call-limit-and-handoff.json") as AgentSpec;
     expect(AgentSpec.parse(json)).toEqual(json);
@@ -43,6 +73,14 @@ describe("agent spec shape", () => {
       expect(Handoff.safeParse({ ...rest, enabled: false, timezone: zone }).success).toBe(ok);
     expect(CallLimit.safeParse({ max_seconds: 7200, warn_seconds: 0 }).success).toBe(true);
     expect(CallLimit.safeParse({ max_seconds: 7201, warn_seconds: 0 }).success).toBe(false);
+  });
+
+  it("keeps conversation as given and adds none to a spec without it", () => {
+    const open = read("valid", "conversation-open-end-uninterested.json") as AgentSpec;
+    expect(AgentSpec.parse(open).conversation).toEqual({ mode: "open", end_uninterested: true });
+    const { conversation: _, ...old } = open;
+    expect(AgentSpec.parse(old)).toStrictEqual(old);
+    expect(Conversation.parse(DEFAULT_CONVERSATION)).toEqual(DEFAULT_CONVERSATION);
   });
 
   it("keeps the prompt word for word apart from the space around it, and adds none when a spec has none", () => {
@@ -200,5 +238,37 @@ describe("validateWorkflow", () => {
       s.workflow.edges.push({ id: "e_orphan", source: "orphan", target: "closing", kind: "next" });
     }).map((i) => i.code);
     expect(codes).toEqual(["unreachable"]);
+  });
+});
+
+describe("tool roles", () => {
+  const cases = JSON.parse(
+    readFileSync(join(import.meta.dirname, "fixtures", "tool-roles.json"), "utf8"),
+  ) as { action_id: string | null; role: string }[];
+  const tool = (extra: object) =>
+    Tool.parse({ id: "t", name: "t", description: "t", input_schema: { type: "object" }, integration_id: null, ...extra });
+
+  it.each(cases)("defaults $action_id to $role", ({ action_id, role }) => {
+    expect(toolRole(tool(action_id ? { action_id } : {}))).toBe(role);
+  });
+  it("an explicit role wins, and parsing never adds one", () => {
+    expect(toolRole(tool({ action_id: "send_template", role: "record" }))).toBe("record");
+    expect("role" in tool({ action_id: "send_template" })).toBe(false);
+    expect(Tool.safeParse({ ...tool({}), role: "bogus" }).success).toBe(false);
+  });
+  it("prototype keys are not roles, and only lead or custom tools without a yes may record", () => {
+    expect(toolRole({ action_id: "constructor" })).toBe("request");
+    expect(canRecord({ action_id: "append_lead", confirmation_mode: "none", risk: "medium" })).toBe(true);
+    expect(canRecord({})).toBe(true);
+    for (const t of [
+      { action_id: "create_event" },
+      { action_id: "send_template" },
+      { action_id: "append_lead", confirmation_mode: "caller_confirmation" },
+      { action_id: "append_lead", risk: "high" },
+    ])
+      expect(canRecord(t)).toBe(false);
+  });
+  it("covers every action id", () => {
+    expect(INTEGRATION_ACTION_IDS.every((id) => cases.some((c) => c.action_id === id))).toBe(true);
   });
 });

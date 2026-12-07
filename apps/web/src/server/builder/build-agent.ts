@@ -211,13 +211,36 @@ function toDraft(
       ...p,
       description: p.description || p.name,
     }));
-  const steps = named(response.steps, stepId);
   const tools = named(response.tools, (t) => t.id || t.name).map((t) => ({
     id: toId(t.id || t.name),
     name: t.name || t.id,
     description: t.description || t.name || t.id,
+    role: t.role,
     parameters: params(t.parameters),
   }));
+  const recorded = new Set(
+    tools.filter((t) => t.role === "record").map((t) => t.id),
+  );
+  // Business-side logging runs after the call (post_call_actions), never as a step in the call.
+  const all = named(response.steps, stepId);
+  const dropped = new Map(
+    all
+      .filter((s) => s.tool && recorded.has(toId(s.tool)))
+      .map((s) => [stepId(s), s]),
+  );
+  const around = (to: string) => {
+    for (let hops = 0; dropped.has(to) && hops < dropped.size; hops++)
+      to = dropped.get(to)!.exits.find((e) => e.kind === "next")?.to ?? "";
+    return dropped.has(to) ? "" : to;
+  };
+  const steps = all
+    .filter((s) => !dropped.has(stepId(s)))
+    .map((s) => ({
+      ...s,
+      exits: s.exits
+        .map((e) => ({ ...e, to: around(e.to) }))
+        .filter((e) => e.to),
+    }));
   const purpose = purposeOf(response);
   const { name, type, description } = response.agent;
   const { tone, style, formality } = response.personality;
@@ -258,16 +281,29 @@ function toDraft(
     tools,
     guardrails: [],
     escalation_rules: [],
-    post_call_actions: response.post_call_actions.flatMap((a) => {
-      const tool = tools.find((t) => t.id === toId(a.tool))?.id ?? null;
-      const description =
-        a.description ||
-        (a.type === "summary" ? "Save a short summary of the call." : "");
-      // The owner can't edit these, so one that couldn't run isn't kept.
-      return description && (tool || a.type !== "tool")
-        ? [{ type: a.type, description, tool }]
-        : [];
-    }),
+    post_call_actions: [
+      ...response.post_call_actions.flatMap((a) => {
+        const tool = tools.find((t) => t.id === toId(a.tool))?.id ?? null;
+        const description =
+          a.description ||
+          (a.type === "summary" ? "Save a short summary of the call." : "");
+        // The owner can't edit these, so one that couldn't run isn't kept.
+        return description && (tool || a.type !== "tool")
+          ? [{ type: a.type, description, tool }]
+          : [];
+      }),
+      ...tools
+        .filter(
+          (t) =>
+            t.role === "record" &&
+            !response.post_call_actions.some((a) => toId(a.tool) === t.id),
+        )
+        .map((t) => ({
+          type: "tool" as const,
+          description: t.description,
+          tool: t.id,
+        })),
+    ],
     outcome_fields: params(response.outcome_fields),
   };
 }
@@ -312,11 +348,73 @@ function dropPhoneAsks(spec: AgentSpec, off: Set<string>) {
     outcome.required = outcome.required.filter((n) => !isPhone(n));
 }
 
+/**
+ * Confirmation steps the open-mode runtime ignores (it holds writes for the caller's yes itself), that can go
+ * without breaking a link: only next links lead in, and a next link leads on.
+ */
+function ignoredConfirmations({ nodes, edges }: AgentSpec["workflow"]) {
+  return new Set(
+    nodes
+      .filter(
+        (n) =>
+          n.type === "confirmation" &&
+          edges.some((e) => e.source === n.id && e.kind === "next") &&
+          edges.every((e) => e.target !== n.id || e.kind === "next"),
+      )
+      .map((n) => n.id),
+  );
+}
+
+/**
+ * The spec with what a flexible conversation doesn't want taken out: steps that only ask for the caller's
+ * number (the call identifies them), that field in mixed steps, and confirmation steps. A copy.
+ */
+export function makeFlexible(spec: AgentSpec): AgentSpec {
+  const next = structuredClone(spec);
+  const off = new Set<string>();
+  dropPhoneAsks(next, off);
+  for (const id of ignoredConfirmations(next.workflow)) off.add(id);
+  for (const n of next.workflow.nodes)
+    if (["call_start", "greeting", "call_ending"].includes(n.type))
+      off.delete(n.id);
+  const toolIds = next.tools.map((t) => t.id);
+  next.workflow = fixFlow(removeSteps(next.workflow, off), toolIds);
+  return next;
+}
+
+const LONGEST_CLOSING = 160;
+
+/** Closing lines the agent says right before hanging up that ask something or run long. */
+export function closingFlags({ workflow }: AgentSpec): WorkflowIssue[] {
+  return workflow.nodes
+    .filter((n) => n.type === "call_ending" && n.say)
+    .flatMap((n) => {
+      const say = n.say!;
+      const why = say.includes("?")
+        ? "asks a question"
+        : say.length > LONGEST_CLOSING
+          ? "is long"
+          : "";
+      return why
+        ? [
+            {
+              code: "closing_line",
+              node: n.id,
+              message: `Your closing line "${n.name}" ${why}; the agent says it right before hanging up. Shorten it to a simple goodbye.`,
+            },
+          ]
+        : [];
+    });
+}
+
 /** Tools that write for the caller: a booking, a change or cancellation, a lead or CRM record. */
 const WRITE_TOOL = /book|resched|cancel|lead|crm/i;
 
 /** Flags a write step that a step other than a confirmation leads into, so nothing is done unasked. */
-function unconfirmedWrites({ nodes, edges }: AgentSpec["workflow"]) {
+export function unconfirmedWrites({ workflow, conversation }: AgentSpec) {
+  // An open-mode agent's code holds every write until the caller says yes, so it needs no such step.
+  if (conversation?.mode === "open") return [];
+  const { nodes, edges } = workflow;
   const byId = new Map(nodes.map((n) => [n.id, n]));
   return nodes
     .filter(
@@ -370,6 +468,7 @@ export function buildAgent(
   );
 
   dropPhoneAsks(full, off);
+  for (const id of ignoredConfirmations(full.workflow)) off.add(id);
 
   // Fixed first, so that turned-off steps are followed along sound links.
   const toolIds = full.tools.map((t) => t.id);
@@ -401,6 +500,7 @@ export function buildAgent(
   const goals = texts(response.goals);
   const spec: AgentSpec = {
     ...full,
+    conversation: { mode: "open", end_uninterested: false },
     objectives: goals,
     workflow,
     tools,
@@ -431,7 +531,8 @@ export function buildAgent(
 
   const problems = [
     ...validateWorkflow({ ...spec, prompt }),
-    ...unconfirmedWrites(workflow),
+    ...unconfirmedWrites(spec),
+    ...closingFlags(spec),
   ];
   if (prompt.length > LONGEST_PROMPT)
     problems.push({

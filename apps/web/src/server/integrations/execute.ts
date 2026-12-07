@@ -67,6 +67,8 @@ type Intent = {
   readonly callerKey?: string;
   readonly channel?: "phone";
   readonly trustedConfiguration?: Record<string, unknown>;
+  /** The signed tool says it only reads; checked again against the API's method when it runs. */
+  readonly safeRead?: boolean;
 };
 
 type CachedExecution = {
@@ -84,6 +86,8 @@ const CACHE_MS = 5 * 60_000;
 const RECONCILE_WAIT_MS = 20_000;
 const RECONCILE_INTERVAL_MS = 25;
 const STALE_CLAIM_MS = 90_000;
+const METHOD_CHANGED =
+  "This tool was approved as a read-only lookup, but its API no longer uses GET. Approve the agent again.";
 const RESULT_MAX_BYTES = 4000;
 const ATTEMPT_KEY =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -240,6 +244,10 @@ function trustedConfiguration(
       sheetName: settings.sheetName,
       range: settings.range,
       columnMapping: settings.columnMapping,
+      // Only the owner's own columns add it, so older approvals hash exactly as before.
+      ...(settings.columnConfig !== undefined && {
+        columnConfig: settings.columnConfig,
+      }),
     };
   if (provider === "zoho_crm")
     return {
@@ -607,6 +615,13 @@ async function claim(
       };
 
     const provider = connection.provider as Intent["provider"];
+    // A safe_read tool was approved on a GET API; the API's method may have changed since.
+    if (
+      provider === "custom_api" &&
+      tool.idempotency_mode === "safe_read" &&
+      connection.method !== "GET"
+    )
+      return { kind: "rejected" as const, error: METHOD_CHANGED };
     const actionId =
       provider === "custom_api" ? "execute" : (tool.action_id ?? "");
     const rehearsing = isRehearsal(session, version?.state, role);
@@ -662,6 +677,7 @@ async function claim(
         : (call.callerKey ?? undefined),
       channel: session.channel,
       trustedConfiguration: configuration,
+      safeRead: tool.idempotency_mode === "safe_read",
     };
     const matchesBinding = (execution: Execution) =>
       execution.callId === session.sid &&
@@ -904,6 +920,13 @@ async function dispatch(
         .from(integrations)
         .where(eq(integrations.id, intent.integrationId)),
     );
+    if (intent.safeRead && connection?.method !== "GET")
+      return {
+        result: rejected(METHOD_CHANGED),
+        status: "failed",
+        reference: null,
+        code: "custom_api_method_changed",
+      };
     const result = await custom(scope, intent.integrationId, intent.input);
     return {
       result,

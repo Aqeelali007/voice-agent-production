@@ -21,6 +21,8 @@ export type CallEvent =
       result?: string;
       error?: string;
       execution?: string; // integration_executions id
+      after_call?: true; // a record action run after the call ended (saved the lead...), not by the agent
+      needs_confirmation?: boolean; // held for the caller's yes: nothing ran, not a failure
       ms: number;
     }
   | {

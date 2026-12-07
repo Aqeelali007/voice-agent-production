@@ -1,4 +1,8 @@
-import { desc, eq, sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
+
+import { canRecord, type Tool, toolRole } from "@voice/agent-config";
+import { and, desc, eq, isNull, lt, sql } from "drizzle-orm";
+import type { AgentSpec } from "@voice/agent-config";
 import { z } from "zod";
 
 import {
@@ -19,9 +23,15 @@ import {
   callsWhere,
   LANGUAGE_CODE,
 } from "@/server/calls/filters";
-import { phoneSessionSeconds, type Session } from "@/server/runtime/session";
+import { executeTool, inputProblem } from "@/server/integrations/integrations";
+import {
+  phoneSessionSeconds,
+  scopeOf,
+  type Session,
+} from "@/server/runtime/session";
 import {
   chargeCallMinutes,
+  closeStaleCall,
   connectionFromReport,
 } from "@/server/telephony/call-minutes";
 import {
@@ -96,6 +106,44 @@ export const CallEnd = z.object({
   // after its token expires, so it's never longer than the longest token.
   connected_seconds: z.number().min(0).max(phoneSessionSeconds()).optional(),
 });
+
+/** The call so far, saved while it runs (PUT /api/runtime/call): never its status, outcome or billing. */
+export const CallProgress = CallEnd.pick({
+  language: true,
+  collected: true,
+  events: true,
+});
+
+/**
+ * Saves the call so far: its transcript, collected data and language, replacing the last save (so a repeat is
+ * harmless). Only while the call is in progress and has no transfer (a transfer's sessions merge their own
+ * events at their end), and never once an end report has been saved. The end report replaces it. False if refused.
+ */
+export async function saveProgress(
+  session: Session,
+  progress: z.infer<typeof CallProgress>,
+) {
+  if (session.resume) return false;
+  return withOrg(session.org, async (tx) => {
+    const saved = await tx
+      .update(calls)
+      .set({
+        language: progress.language,
+        collected: progress.collected,
+        events: progress.events as CallEvent[],
+      })
+      .where(
+        and(
+          eq(calls.id, session.sid),
+          eq(calls.status, "in_progress"),
+          isNull(calls.transfer),
+          isNull(calls.latency), // only the end report sets it
+        ),
+      )
+      .returning({ id: calls.id });
+    return saved.length > 0;
+  });
+}
 
 /**
  * The call starts: its row, once. The session is the call. Returns when its time limit starts, so the runtime's
@@ -193,6 +241,12 @@ export async function endCall(session: Session, end: z.infer<typeof CallEnd>) {
       .for("update");
     if (!row) return false;
     const live = row.status === "in_progress";
+    // Events saved while the call ran (saveProgress) aren't an end report's: only latency says one came.
+    const reported = row.latency !== null;
+    const prior = {
+      events: reported ? (row.events ?? []) : [],
+      collected: reported ? row.collected : null,
+    };
     const saved = row.transfer as TransferRecord | null;
     const transfer = saved && settled(saved); // one still dialing past its deadline has failed (saved with the report)
     const events = end.events as CallEvent[];
@@ -271,8 +325,8 @@ export async function endCall(session: Session, end: z.infer<typeof CallEnd>) {
       await update({
         ...said,
         ...ending,
-        collected: { ...row.collected, ...end.collected },
-        events: [...(row.events ?? []), ...events],
+        collected: { ...prior.collected, ...end.collected },
+        events: [...prior.events, ...events],
         latency: [...(row.latency ?? []), ...end.latency],
         transfer: { ...transfer, merged: true },
       });
@@ -290,21 +344,18 @@ export async function endCall(session: Session, end: z.infer<typeof CallEnd>) {
         ...(later ? {} : said),
         ...(handedOn ? (later ? {} : { outcome: end.outcome }) : ending),
         collected: later
-          ? { ...end.collected, ...row.collected }
+          ? { ...end.collected, ...prior.collected }
           : end.collected,
         events: [
           ...withTransferOutcome(events, transfer),
-          ...(later ? (row.events ?? []) : []),
+          ...(later ? prior.events : []),
         ],
         latency: [...end.latency, ...(later ? (row.latency ?? []) : [])],
         transfer: { ...transfer, first_reported: true },
       });
       return true;
     }
-    if (
-      row.status !== "in_progress" &&
-      !(row.channel === "phone" && row.events === null)
-    )
+    if (row.status !== "in_progress" && !(row.channel === "phone" && !reported))
       return false;
     await update({
       ...said,
@@ -319,32 +370,307 @@ export async function endCall(session: Session, end: z.infer<typeof CallEnd>) {
   return ended;
 }
 
+/** A stable attempt key (UUID shape) for one record action of one call: a retry reuses the first write. */
+function recordAttemptKey(callId: string, toolId: string) {
+  const h = createHash("sha256").update(`${callId}:${toolId}`).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
 /**
- * The call's summary, when its agent's design has a summary step after the call and the caller said something.
- * A model call (the dashboard's AI provider); a failure leaves the call without one.
+ * The record tools the design runs after the call, each once: only on an open-mode agent (a guided flow already
+ * writes them in the call), never one a workflow step uses, and only actions that may run without the caller's yes.
  */
-export async function summarize(session: Session) {
+const recordTools = (spec: AgentSpec) =>
+  spec.conversation?.mode !== "open"
+    ? []
+    : [
+        ...new Map(
+          spec.post_call_actions
+            .filter((a) => a.type === "tool" && a.tool)
+            .flatMap((a) => {
+              const tool = spec.tools.find((t) => t.id === a.tool);
+              return tool &&
+                toolRole(tool) === "record" &&
+                canRecord(tool) &&
+                !spec.workflow.nodes.some((n) => n.tool === tool.id)
+                ? [[tool.id, tool] as const]
+                : [];
+            }),
+        ).values(),
+      ].sort(
+        // Creates first: an update may use the lead a create just made.
+        (x, y) =>
+          Number(y.action_id === "create_lead") -
+          Number(x.action_id === "create_lead"),
+      );
+
+/** A call whose transfer is still going, or whose agent session is still to report, isn't over yet. */
+const callIsFinal = (transfer: TransferRecord | null) => {
+  const t = transfer && settled(transfer);
+  return (
+    !t ||
+    (Boolean(t.first_reported) &&
+      t.state !== "dialing" &&
+      (!t.resumed || Boolean(t.merged)))
+  );
+};
+
+const notRun = (tool: Tool, why: string): CallEvent => ({
+  type: "tool",
+  tool: tool.id,
+  name: tool.name,
+  input: {},
+  ok: false,
+  error: `Not run: ${why}`,
+  ms: 0,
+  after_call: true,
+});
+
+/** Parses the AI's input for a record action at the trust boundary: an object of the schema's fields, or why not. */
+function recordInput(tool: Tool, json: string | undefined) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json ?? "");
+  } catch {
+    return { problem: "the call gave no usable details for it" };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    return { problem: "the call gave no usable details for it" };
+  const known = Object.keys(tool.input_schema.properties ?? {});
+  const input = Object.fromEntries(
+    Object.entries(parsed).filter(
+      ([k, v]) =>
+        known.includes(k) && v !== null && v !== "" && v !== undefined,
+    ),
+  );
+  const problem = inputProblem(tool.input_schema, input);
+  return problem
+    ? { problem: `${problem} (the caller didn't give it)` }
+    : { input };
+}
+
+/** Lead ids a successful create_lead result in these events names (an update may only touch those). */
+const createdLeadIds = (spec: AgentSpec, events: CallEvent[]) =>
+  new Set(
+    events.flatMap((e) => {
+      if (e.type !== "tool" || !e.ok) return [];
+      const made = spec.tools.find((t) => t.id === e.tool);
+      const id =
+        made?.action_id === "create_lead" &&
+        /"leadId":\s*"([^"]{1,200})"/.exec(e.result ?? "");
+      return id ? [id[1]!] : [];
+    }),
+  );
+
+/**
+ * Takes the call's record actions under the row lock: those not yet claimed get a placeholder event, and are
+ * returned; a second job finds them claimed and runs nothing. `outcomes` (by tool id) then replace the placeholders.
+ */
+async function claimRecords(session: Session, tools: Tool[]) {
+  return withOrg(session.org, async (tx) => {
+    const [row] = await tx
+      .select({ events: calls.events })
+      .from(calls)
+      .where(eq(calls.id, session.sid))
+      .for("update");
+    const events = row?.events ?? [];
+    const mine = tools.filter(
+      (t) =>
+        !events.some(
+          (e) => e.type === "tool" && e.after_call && e.tool === t.id,
+        ),
+    );
+    if (mine.length)
+      await tx
+        .update(calls)
+        .set({
+          events: [
+            ...events,
+            ...mine.map((t) => notRun(t, "started, no result recorded")),
+          ],
+        })
+        .where(eq(calls.id, session.sid));
+    return mine;
+  });
+}
+
+async function finishRecords(
+  session: Session,
+  outcomes: Map<string, CallEvent>,
+) {
+  await withOrg(session.org, async (tx) => {
+    const [row] = await tx
+      .select({ events: calls.events })
+      .from(calls)
+      .where(eq(calls.id, session.sid))
+      .for("update");
+    await tx
+      .update(calls)
+      .set({
+        events: (row?.events ?? []).map((e) =>
+          e.type === "tool" && e.after_call ? (outcomes.get(e.tool) ?? e) : e,
+        ),
+      })
+      .where(eq(calls.id, session.sid));
+  });
+}
+
+/** Runs each claimed record action once through the trusted execute path; outcomes become call events, never thrown. */
+async function runRecordActions(
+  session: Session,
+  spec: AgentSpec,
+  tools: Tool[],
+  inputs: { tool: string; input_json: string }[] | string,
+  callEvents: CallEvent[],
+) {
+  const outcomes = new Map<string, CallEvent>();
+  const leads = createdLeadIds(spec, callEvents);
+  for (const tool of tools) {
+    if (!tool.integration_id) {
+      outcomes.set(tool.id, notRun(tool, "not connected"));
+      continue;
+    }
+    if (typeof inputs === "string") {
+      outcomes.set(tool.id, notRun(tool, inputs));
+      continue;
+    }
+    const given = recordInput(
+      tool,
+      inputs.find((i) => i.tool === tool.id)?.input_json,
+    );
+    if (!given.input) {
+      outcomes.set(tool.id, notRun(tool, given.problem!));
+      continue;
+    }
+    const leadId = given.input.leadId;
+    if (
+      tool.action_id === "update_lead" &&
+      Object.hasOwn(tool.input_schema.properties ?? {}, "leadId") &&
+      !(typeof leadId === "string" && leads.has(leadId))
+    ) {
+      outcomes.set(
+        tool.id,
+        notRun(tool, "its lead wasn't created on this call"),
+      );
+      continue;
+    }
+    const started = Date.now();
+    const base = {
+      type: "tool" as const,
+      tool: tool.id,
+      name: tool.name,
+      after_call: true as const,
+      input: given.input,
+    };
+    try {
+      const result = await executeTool(
+        scopeOf(session),
+        tool,
+        given.input,
+        session,
+        recordAttemptKey(session.sid, tool.id),
+      );
+      const text =
+        typeof result.body === "string"
+          ? result.body
+          : JSON.stringify(result.body ?? "");
+      const done = {
+        ...base,
+        ok: result.ok,
+        ...(result.ok
+          ? { result: text?.slice(0, 500) }
+          : { error: result.error }),
+        execution: result.executionId,
+        ms: Date.now() - started,
+      };
+      outcomes.set(tool.id, done);
+      for (const id of createdLeadIds(spec, [done])) leads.add(id);
+    } catch {
+      outcomes.set(tool.id, {
+        ...base,
+        ok: false,
+        error: "It could not be run.",
+        ms: Date.now() - started,
+      });
+    }
+  }
+  await finishRecords(session, outcomes);
+}
+
+/**
+ * The call's summary, when its agent's design has a summary step after the call and the caller said something;
+ * in the same model call, the input of each record action (save the lead...), which then runs once the call is
+ * over. A model call (the dashboard's AI provider); a failure leaves the call without a summary.
+ */
+export async function summarize(
+  session: Session,
+  options: { recordsOnly?: boolean } = {}, // after a transfer: the summary is already written
+) {
   const [row] = await withOrg(session.org, (tx) =>
     tx
-      .select({ events: calls.events, spec: agentVersions.spec })
+      .select({
+        events: calls.events,
+        spec: agentVersions.spec,
+        transfer: calls.transfer,
+      })
       .from(calls)
       .innerJoin(agentVersions, eq(agentVersions.id, calls.versionId))
       .where(eq(calls.id, session.sid)),
   );
-  const note = row?.spec?.post_call_actions.find(
-    (a) => a.type === "summary",
-  )?.description;
+  const note = options.recordsOnly
+    ? undefined
+    : row?.spec?.post_call_actions.find((a) => a.type === "summary")
+        ?.description;
   const heard = row?.events?.some((e) => e.type === "heard");
-  if (!row?.spec || !row.events || !note || !heard || !builderConfigured())
+  const all = row?.spec ? recordTools(row.spec) : [];
+  const waiting = callIsFinal(row?.transfer as TransferRecord | null)
+    ? all.filter(
+        (t) =>
+          !row?.events?.some(
+            (e) => e.type === "tool" && e.after_call && e.tool === t.id,
+          ),
+      )
+    : [];
+  if (!row?.spec || !row.events || !heard || (!note && waiting.length === 0))
     return;
-  try {
-    const { summary } = await summarizeCall(row.spec, note, row.events);
-    await withOrg(session.org, (tx) =>
-      tx.update(calls).set({ summary }).where(eq(calls.id, session.sid)),
+  const spec = row.spec;
+  const events = row.events;
+  // A browser test call never writes to the business's sheet or CRM; the owner sees what would have run.
+  const rehearsal = waiting.length > 0 && session.rehearse === true;
+  const records = rehearsal ? [] : waiting;
+  const later = (inputs: Parameters<typeof runRecordActions>[3]) =>
+    claimRecords(session, waiting).then((mine) =>
+      runRecordActions(session, spec, mine, inputs, events).catch(() =>
+        console.warn(`call ${session.sid}: record actions failed`),
+      ),
     );
+  if (rehearsal) {
+    await later("test call");
+    if (!note) return; // no model call for a test call that has nothing to summarise
+  }
+  if (!builderConfigured()) {
+    if (records.length) await later("summary unavailable");
+    return;
+  }
+  try {
+    const answer = await summarizeCall(
+      spec,
+      note ?? "No note was asked for.",
+      events,
+      records,
+    );
+    if (note)
+      await withOrg(session.org, (tx) =>
+        tx
+          .update(calls)
+          .set({ summary: answer.summary })
+          .where(eq(calls.id, session.sid)),
+      );
+    if (records.length) await later(answer.record_inputs);
   } catch (error) {
     if (!(error instanceof BuilderError)) throw error;
     console.warn(`call ${session.sid}: no summary: ${error.message}`);
+    if (records.length) await later("summary unavailable");
   }
 }
 
@@ -361,13 +687,15 @@ const summaryColumns = {
   language: calls.language,
   startedAt: calls.startedAt,
   endedAt: calls.endedAt,
+  failureReason: calls.failureReason,
 };
 
 export const CALL_LIST_LIMIT = 100;
 
 /** The workspace's newest calls that match `filters` (checked with CallFilters), each with how many match in all. */
 // shortcut: the newest 100; page through them once workspaces have more.
-export function listCalls(scope: OrgScope, filters: CallFilters = {}) {
+export async function listCalls(scope: OrgScope, filters: CallFilters = {}) {
+  await closeLostCalls(scope.organizationId);
   return withOrg(scope.organizationId, (tx) =>
     tx
       .select({
@@ -386,6 +714,7 @@ export function listCalls(scope: OrgScope, filters: CallFilters = {}) {
 
 /** One call with everything that happened in it, or undefined if it isn't in this workspace. */
 export async function getCall(scope: OrgScope, id: string) {
+  await closeLostCalls(scope.organizationId, id);
   const [row] = await withOrg(scope.organizationId, (tx) =>
     tx
       .select({
@@ -394,7 +723,6 @@ export async function getCall(scope: OrgScope, id: string) {
         events: calls.events,
         latency: calls.latency,
         summary: calls.summary,
-        failureReason: calls.failureReason,
       })
       .from(calls)
       .innerJoin(agents, eq(agents.id, calls.agentId))
@@ -405,19 +733,96 @@ export async function getCall(scope: OrgScope, id: string) {
   return row;
 }
 
-const STALE_MS = 2 * 60 * 60 * 1000; // a call still "in progress" after this never reported its end
+export const LOST_MARGIN_MS = 5 * 60 * 1000; // past a call's longest possible length, before it's called lost
+export const NEVER_CONNECTED_MS = 5 * 60 * 1000; // a call with nothing heard by then never connected
+const DEFAULT_LIMIT_SECONDS = 60 * 60; // a call whose version sets no limit
+export const CONNECTION_LOST = "Connection lost";
+export const DIDNT_CONNECT = "Didn't connect";
+
+/**
+ * Closes the workspace's calls still "in progress" that can't be live any more, when calls are listed or read: past
+ * their version's call limit (else an hour) plus a margin, "Connection lost", keeping the transcript saved so far;
+ * or, with no events and started more than NEVER_CONNECTED_MS ago, "Didn't connect". Both end with no outcome.
+ * A phone call that connected goes through closeStaleCall, so its minutes are charged once and only for the time
+ * known; one that never connected is left to closeUnconnectedCalls. Nothing is charged for a call that never
+ * connected. `id`: just that call.
+ */
+// shortcut: scans the workspace's in-progress calls (at most 50) on each read; index them once workspaces have many.
+export async function closeLostCalls(organizationId: string, id?: string) {
+  const now = Date.now();
+  const open = await withOrg(organizationId, (tx) =>
+    tx
+      .select({
+        id: calls.id,
+        channel: calls.channel,
+        startedAt: calls.startedAt,
+        connectedAt: calls.connectedAt,
+        heard: sql<boolean>`coalesce(jsonb_array_length(${calls.events}), 0) > 0`,
+        spec: agentVersions.spec,
+      })
+      .from(calls)
+      .innerJoin(agentVersions, eq(agentVersions.id, calls.versionId))
+      .where(
+        and(
+          eq(calls.status, "in_progress"),
+          lt(calls.startedAt, new Date(now - NEVER_CONNECTED_MS)),
+          id ? eq(calls.id, id) : undefined,
+        ),
+      )
+      .limit(50),
+  );
+  for (const call of open) {
+    const limit =
+      (call.spec?.call_limit?.max_seconds ?? DEFAULT_LIMIT_SECONDS) * 1000;
+    const lostAfter = limit + LOST_MARGIN_MS;
+    if (call.channel === "phone") {
+      if (call.connectedAt)
+        await closeStaleCall(organizationId, call.id, new Date(now), {
+          afterMs: lostAfter,
+          reason: CONNECTION_LOST,
+        });
+      continue;
+    }
+    const lost = now - call.startedAt.getTime() > lostAfter;
+    if (call.heard && !lost) continue;
+    await withOrg(organizationId, (tx) =>
+      tx
+        .update(calls)
+        .set({
+          status: "ended",
+          outcome: null,
+          endedAt: new Date(
+            call.heard
+              ? Math.min(now, call.startedAt.getTime() + limit)
+              : call.startedAt.getTime(),
+          ),
+          failureReason: call.heard ? CONNECTION_LOST : DIDNT_CONNECT,
+        })
+        .where(
+          and(
+            eq(calls.id, call.id),
+            eq(calls.status, "in_progress"), // a report that landed meanwhile wins
+            call.heard
+              ? undefined
+              : sql`coalesce(jsonb_array_length(${calls.events}), 0) = 0`,
+          ),
+        ),
+    );
+  }
+}
 
 /** How the call went, in words. */
 export function callResult(call: {
   status: CallStatus;
   outcome: CallOutcome | null;
   startedAt: Date;
+  failureReason?: string | null;
 }) {
+  if (call.failureReason === CONNECTION_LOST)
+    return "Connection lost: saved up to where it dropped";
+  if (call.failureReason === DIDNT_CONNECT) return DIDNT_CONNECT;
   if (call.status === "failed") return "Failed";
-  if (call.status === "in_progress")
-    return Date.now() - call.startedAt.getTime() > STALE_MS
-      ? "Didn't report its end"
-      : "In progress";
+  if (call.status === "in_progress") return "In progress";
   if (call.outcome === "handoff") return "Handed to a person";
   if (call.outcome === "time_limit") return "Reached its time limit";
   return call.outcome === "ended" ? "Ended by the agent" : "Caller left";

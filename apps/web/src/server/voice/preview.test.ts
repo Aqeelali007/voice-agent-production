@@ -86,4 +86,60 @@ describe("voice preview", () => {
       status: 502,
     });
   });
+
+  describe("the voice filter", () => {
+    // a real PCM WAV (8 kHz mono 16-bit) with an extra chunk before `data`, as not every header is 44 bytes
+    const pcm = Int16Array.from({ length: 800 }, (_, i) =>
+      Math.round(8000 * Math.sin(i / 5)),
+    );
+    const head = Buffer.alloc(12 + 24 + 12 + 8);
+    head.write("RIFF", 0);
+    head.writeUInt32LE(head.length - 8 + pcm.length * 2, 4);
+    head.write("WAVE", 8);
+    head.write("fmt ", 12);
+    head.writeUInt32LE(16, 16);
+    head.writeUInt16LE(1, 20);
+    head.writeUInt16LE(1, 22);
+    head.writeUInt32LE(8000, 24);
+    head.writeUInt32LE(16000, 28);
+    head.writeUInt16LE(2, 32);
+    head.writeUInt16LE(16, 34);
+    head.write("LIST", 36);
+    head.writeUInt32LE(4, 40);
+    head.write("INFO", 44);
+    head.write("data", 48);
+    head.writeUInt32LE(pcm.length * 2, 52);
+    const sarvam = Buffer.concat([head, Buffer.from(pcm.buffer)]);
+
+    test("on, the samples change and the header stays; off, Sarvam's audio comes back untouched; the two never mix", async () => {
+      fetchMock.mockImplementation(async () =>
+        Response.json({ audios: [sarvam.toString("base64")] }),
+      );
+      const off = await previewVoice(v4, "en-IN");
+      const on = await previewVoice({ ...v4, polish: true }, "en-IN");
+      const off2 = await previewVoice(v4, "en-IN");
+
+      if (!("audio" in off) || !("audio" in on) || !("audio" in off2))
+        throw new Error("no audio");
+      expect(Buffer.from(off.audio).equals(sarvam)).toBe(true);
+      expect(Buffer.from(off2.audio).equals(sarvam)).toBe(true);
+      expect(Buffer.from(on.audio).subarray(0, head.length)).toEqual(head);
+      expect(on.audio.length).toBe(sarvam.length);
+      expect(Buffer.from(on.audio).equals(sarvam)).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(2); // one per setting: the cache keeps them apart
+    });
+
+    test("a WAV that isn't 8 kHz mono PCM is left as it is", async () => {
+      const other = Buffer.from(sarvam);
+      other.writeUInt32LE(16000, 24);
+      fetchMock.mockResolvedValue(
+        Response.json({ audios: [other.toString("base64")] }),
+      );
+      const r = await previewVoice(
+        { ...v4, polish: true, speed: 1.3 },
+        "en-IN",
+      );
+      expect(r).toEqual({ audio: other });
+    });
+  });
 });

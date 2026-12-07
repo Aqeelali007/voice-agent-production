@@ -7,6 +7,7 @@ import {
   attachServiceAction,
   setServiceActionsAction,
 } from "@/app/(app)/agents/[id]/tools/actions";
+import { RoleSelect } from "@/app/(app)/agents/[id]/tools/role-select";
 import { ButtonLink } from "@/components/button-link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -130,6 +131,7 @@ export function ServiceCard({
                 ·
               </span>
             )}
+            <div className="grid gap-1">
             <label
               htmlFor={`cap-${service.provider}-${c.actionId}`}
               className="grid gap-0.5"
@@ -147,6 +149,18 @@ export function ServiceCard({
                 {c.description}
               </span>
             </label>
+              {enabled.has(c.actionId) && (
+                <RoleSelect
+                  agentId={agentId}
+                  toolId={c.toolId}
+                  role={c.role}
+                  isDefault={!c.roleSet}
+                  allowCustom
+                  customText={c.customGuidance}
+                  disabled={!canManage}
+                />
+              )}
+            </div>
           </li>
         ))}
       </ul>

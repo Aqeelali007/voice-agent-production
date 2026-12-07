@@ -52,6 +52,28 @@ describe("changes between versions", () => {
     ]);
   });
 
+  test("a voice filter change is named apart from the voice", () => {
+    const before = gasSpec();
+    const after = gasSpec();
+    after.voice.polish = true;
+    expect(changesBetween(before, after)).toEqual(["Voice filter: off → on"]);
+    expect(changesBetween(after, before)).toEqual(["Voice filter: on → off"]);
+  });
+
+  test("a background sound change is named apart from the voice", () => {
+    const before = gasSpec();
+    const after = gasSpec();
+    after.voice.ambience = { sound: "call_center", volume: 0.1 };
+    expect(changesBetween(before, after)).toEqual([
+      "Background sound: none → call center at 10%",
+    ]);
+    after.voice.speed = 1.3;
+    expect(changesBetween(after, before)).toEqual([
+      "Background sound: call center at 10% → none",
+      "Voice changed",
+    ]);
+  });
+
   test("added and removed steps and tools are named from the version that has them", () => {
     const before = gasSpec();
     const after = gasSpec();
@@ -208,5 +230,28 @@ describe("changes between versions", () => {
     expect(changesBetween(after, { ...after, handoff })).toEqual([
       "Human handoff changed",
     ]);
+  });
+
+  test("the conversation settings are named when they change; absent means off", () => {
+    const before = gasSpec();
+    const conversation = { mode: "open", end_uninterested: false } as const;
+    expect(changesBetween(before, { ...before, conversation })).toEqual([
+      "Flexible conversation turned on",
+    ]);
+    expect(
+      changesBetween(before, {
+        ...before,
+        conversation: { mode: "guided", end_uninterested: false },
+      }),
+    ).toEqual([]);
+    expect(
+      changesBetween(
+        { ...before, conversation },
+        {
+          ...before,
+          conversation: { ...conversation, end_uninterested: true },
+        },
+      ),
+    ).toEqual(["Ending calls with no interest turned on"]);
   });
 });

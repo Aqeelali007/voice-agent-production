@@ -64,6 +64,16 @@ describe("voice settings", () => {
     );
   });
 
+  test("switching voices keeps the background sound", () => {
+    const ambience = { sound: "hotel" as const, volume: 0.2 };
+    expect(switchVoice({ ...v4, ambience }, v3).ambience).toEqual(ambience);
+  });
+
+  test("switching voices keeps the voice filter", () => {
+    expect(switchVoice({ ...v4, polish: true }, v3).polish).toBe(true);
+    expect(switchVoice(v4, v3)).not.toHaveProperty("polish");
+  });
+
   test("switching voices drops settings the new voice doesn't take", () => {
     expect(switchVoice({ ...v4, pitch: -0.3, speed: 1.2 }, v3)).toEqual({
       ...v3,
@@ -105,6 +115,7 @@ describe("each voice settings tab saves only its own part", () => {
     },
     callLimit: { max_seconds: 300, warn_seconds: 240 },
     handoff: { ...DEFAULT_HANDOFF, team: "  ", destination: " +910000000000 " },
+    conversation: { mode: "guided", end_uninterested: false },
   } as Parameters<typeof settingsToSave>[1];
 
   test("nothing changed: nothing is sent, so the server keeps everything", () => {
@@ -174,5 +185,12 @@ describe("each voice settings tab saves only its own part", () => {
     expect(
       settingsToSave("calls", { ...saved, callLimit: null }, saved),
     ).toEqual({ call_limit: null });
+    const open = { mode: "open", end_uninterested: true } as const;
+    expect(
+      settingsToSave("calls", { ...saved, conversation: open }, saved),
+    ).toEqual({ conversation: open });
+    expect(
+      settingsToSave("voice", { ...saved, conversation: open }, saved),
+    ).toEqual({});
   });
 });

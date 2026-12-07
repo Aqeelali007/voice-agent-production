@@ -8,7 +8,10 @@ const text = z.string().trim().min(1);
 /** Ids of nodes, edges and tools, and field names: stable, readable identifiers. */
 const key = z
   .string()
-  .regex(/^[a-z][a-z0-9_]{0,63}$/, "Use lowercase letters, digits and _ (start with a letter).");
+  .regex(
+    /^[a-z][a-z0-9_]{0,63}$/,
+    "Use lowercase letters, digits and _ (start with a letter).",
+  );
 /** A JSON Schema describing an object (tool inputs, call outcome). */
 const ObjectSchema = z.looseObject({ type: z.literal("object") });
 
@@ -102,12 +105,48 @@ export const Tool = z.strictObject({
   action_id: z.enum(INTEGRATION_ACTION_IDS).optional(),
   connection_required: z.boolean().optional(),
   trigger_guidance: text.optional(),
-  confirmation_mode: z.enum(["none", "caller_confirmation", "configured"]).optional(),
+  confirmation_mode: z
+    .enum(["none", "caller_confirmation", "configured"])
+    .optional(),
   idempotency_mode: z
     .enum(["safe_read", "application_key", "method_dependent"])
     .optional(),
   risk: z.enum(["low", "medium", "high"]).optional(),
+  // When the agent uses it; absent: toolRole() picks by action_id. Never added by parsing (specs are hashed).
+  role: z.enum(["request", "offer", "record"]).optional(),
 });
+
+export type ToolRole = "request" | "offer" | "record";
+const DEFAULT_ROLE: Record<string, ToolRole> = {
+  send_template: "offer",
+  append_lead: "record",
+  update_lead: "record",
+  create_lead: "record",
+};
+/** The tool's role: its own, else the default for its action (calendar, custom API and unknown: request). */
+export const toolRole = (tool: {
+  role?: ToolRole;
+  action_id?: string;
+}): ToolRole =>
+  tool.role ??
+  (Object.hasOwn(DEFAULT_ROLE, tool.action_id ?? "")
+    ? DEFAULT_ROLE[tool.action_id!]
+    : "request");
+
+/**
+ * Whether a tool may be a "record" action (run after the call, without the caller's yes): the lead family or a
+ * custom API, never one that needs the caller's consent, is high risk, or books/messages (calendar, WhatsApp).
+ */
+export const canRecord = (tool: {
+  action_id?: string;
+  confirmation_mode?: string;
+  risk?: string;
+}) =>
+  tool.confirmation_mode !== "caller_confirmation" &&
+  tool.risk !== "high" &&
+  (!tool.action_id ||
+    tool.action_id === "execute" ||
+    ["append_lead", "update_lead", "create_lead"].includes(tool.action_id));
 
 /** How the agent delivers speech; optional in a spec, and DEFAULT_SPEECH applies when it's absent. */
 export const Speech = z.strictObject({
@@ -119,18 +158,26 @@ export const Speech = z.strictObject({
   }),
   match_caller_pace: z.boolean(), // speed up or slow down by up to 10% with the caller
   honorific: text.max(40).optional(), // how to address callers, e.g. "అండి", "जी", "sir or madam"
-  pronunciations: z.array(z.strictObject({ word: text.max(60), say_as: text.max(120) })).max(50),
+  pronunciations: z
+    .array(z.strictObject({ word: text.max(60), say_as: text.max(120) }))
+    .max(50),
 });
 
 // Ranges said in words: the dashboard shows these fields in its own units (minutes or seconds).
 const LONGEST_CALL = "The longest call must be from 1 minute to 2 hours.";
-const WARNING = "The warning must come from 0 seconds to 10 minutes before the end.";
-const MAX_WAIT = "The longest wait for someone to answer must be from 10 seconds to 10 minutes.";
+const WARNING =
+  "The warning must come from 0 seconds to 10 minutes before the end.";
+const MAX_WAIT =
+  "The longest wait for someone to answer must be from 10 seconds to 10 minutes.";
 /** How long a call may last; absent: no limit. The runtime ends the call at max_seconds, warning the caller
  * warn_seconds before (0: no warning). */
 export const CallLimit = z
   .strictObject({
-    max_seconds: z.number().int(LONGEST_CALL).min(60, LONGEST_CALL).max(7200, LONGEST_CALL), // 1 minute to 2 hours
+    max_seconds: z
+      .number()
+      .int(LONGEST_CALL)
+      .min(60, LONGEST_CALL)
+      .max(7200, LONGEST_CALL), // 1 minute to 2 hours
     warn_seconds: z.number().int(WARNING).min(0, WARNING).max(600, WARNING),
   })
   .refine((l) => l.warn_seconds < l.max_seconds, {
@@ -138,8 +185,18 @@ export const CallLimit = z
     message: "The warning must come before the end of the call.",
   });
 
-export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
-const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Write times like 09:00 or 18:30.");
+export const WEEKDAYS = [
+  "mon",
+  "tue",
+  "wed",
+  "thu",
+  "fri",
+  "sat",
+  "sun",
+] as const;
+const time = z
+  .string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Write times like 09:00 or 18:30.");
 /**
  * The time zones handoff hours can be in: IANA names exactly as written, case included (the runtime's time zone
  * database is case-sensitive), from this platform's list. The dashboard offers exactly these.
@@ -152,7 +209,10 @@ export const TIME_ZONES: readonly string[] = [
 const ZONES = new Set(TIME_ZONES);
 const timezone = z
   .string()
-  .refine((name) => ZONES.has(name), "Choose a time zone from the list, like Asia/Kolkata.");
+  .refine(
+    (name) => ZONES.has(name),
+    "Choose a time zone from the list, like Asia/Kolkata.",
+  );
 
 /**
  * Handing a caller to a person: the settings every transfer runs with, whether the agent offers it (the
@@ -163,13 +223,21 @@ export const Handoff = z
   .strictObject({
     enabled: z.boolean(),
     team: text.max(80).optional(), // who takes over, as callers would hear it, e.g. "our billing team"
-    destination: z.string().trim().min(1, "Say where transfers go.").max(200).optional(), // the number or address a transfer goes to; never in the prompt
+    destination: z
+      .string()
+      .trim()
+      .min(1, "Say where transfers go.")
+      .max(200)
+      .optional(), // the number or address a transfer goes to; never in the prompt
     // When the team takes calls; none: any time. Overnight hours close the next day.
     hours: z
       .array(
         z
           .strictObject({
-            days: z.array(z.enum(WEEKDAYS)).min(1, "Choose at least one day for each set of hours.").max(7),
+            days: z
+              .array(z.enum(WEEKDAYS))
+              .min(1, "Choose at least one day for each set of hours.")
+              .max(7),
             opens: time,
             closes: time,
           })
@@ -182,7 +250,11 @@ export const Handoff = z
       )
       .max(14),
     timezone,
-    max_wait_secs: z.number().int(MAX_WAIT).min(10, MAX_WAIT).max(600, MAX_WAIT), // how long a transfer may wait for someone to answer
+    max_wait_secs: z
+      .number()
+      .int(MAX_WAIT)
+      .min(10, MAX_WAIT)
+      .max(600, MAX_WAIT), // how long a transfer may wait for someone to answer
     fallback: z.enum(["callback", "message", "end"]), // when no one can take the call
     callback_allowed: z.boolean(), // the agent may promise that someone calls back
   })
@@ -194,6 +266,26 @@ export const Handoff = z
     path: ["fallback"],
     message: "A call back can't be the fallback unless call backs are allowed.",
   });
+
+/**
+ * How freely the agent talks: "guided" walks its flow step by step; "open" may answer questions and run any of
+ * its actions at any point. end_uninterested: hang up politely when the caller shows no interest. Absent: guided,
+ * false (the runtime, voice/spec.py, uses the same).
+ */
+export const Conversation = z.strictObject({
+  mode: z.enum(["guided", "open"]),
+  end_uninterested: z.boolean(),
+});
+
+/** The background sounds a voice can have under it; the dashboard plays the files of the same names. */
+export const AMBIENCE_SOUNDS = [
+  "call_center",
+  "general_store",
+  "hotel",
+  "office",
+  "quiet",
+] as const;
+export type AmbienceSound = (typeof AMBIENCE_SOUNDS)[number];
 
 export const AgentSpec = z.strictObject({
   spec_version: z.literal(2),
@@ -231,10 +323,20 @@ export const AgentSpec = z.strictObject({
     speed: z.number().min(0.5).max(2),
     pitch: z.number().min(-0.75).max(0.75).optional(),
     expressiveness: z.number().min(0.01).max(1).optional(),
+    // Background sound under the voice; absent = none (no default: stored specs are hashed). Runtime: voice/spec.py.
+    ambience: z
+      .strictObject({
+        sound: z.enum(AMBIENCE_SOUNDS),
+        volume: z.number().min(0).max(1),
+      })
+      .optional(),
+    // Voice filter (cleans the voice for phone calls); absent = off (no default: stored specs are hashed). Runtime: voice/spec.py.
+    polish: z.boolean().optional(),
   }),
   speech: Speech.optional(), // no default: stored specs are hashed, so parsing must not add keys
   call_limit: CallLimit.optional(),
   handoff: Handoff.optional(),
+  conversation: Conversation.optional(), // no default (hashed); absent: guided, calls continue
   objectives: z.array(text),
   workflow: z.strictObject({
     nodes: z.array(WorkflowNode).min(1),
@@ -258,7 +360,9 @@ export const AgentSpec = z.strictObject({
     }),
   ),
   outcome_schema: ObjectSchema,
-  test_scenarios: z.array(z.strictObject({ name: text, caller: text, expect: text })),
+  test_scenarios: z.array(
+    z.strictObject({ name: text, caller: text, expect: text }),
+  ),
 });
 
 export type Language = z.infer<typeof Language>;
@@ -270,6 +374,13 @@ export type AgentSpec = z.infer<typeof AgentSpec>;
 export type Speech = z.infer<typeof Speech>;
 export type CallLimit = z.infer<typeof CallLimit>;
 export type Handoff = z.infer<typeof Handoff>;
+export type Conversation = z.infer<typeof Conversation>;
+
+/** What the dashboard shows for a spec without `conversation`. */
+export const DEFAULT_CONVERSATION: Conversation = {
+  mode: "guided",
+  end_uninterested: false,
+};
 
 /** What the dashboard shows for a spec without `handoff`: off, any time, nothing offered instead. */
 export const DEFAULT_HANDOFF: Handoff = {

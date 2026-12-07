@@ -2,6 +2,9 @@
 
 from types import SimpleNamespace
 
+import pytest
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import FunctionCallsStartedFrame, LLMContextFrame, LLMTextFrame
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.sarvam.llm import SarvamLLMService
@@ -39,7 +42,13 @@ async def reply(monkeypatch, *chunks):
         await params.result_callback({"language": params.arguments["language"]})
 
     llm.register_function("set_language", set_language)
-    context = LLMContext([{"role": "user", "content": "Hindi mein baat karo"}])
+    tool = FunctionSchema(
+        name="set_language",
+        description="Switch language",
+        properties={"language": {"type": "string"}},
+        required=["language"],
+    )
+    context = LLMContext([{"role": "user", "content": "Hindi mein baat karo"}], tools=ToolsSchema([tool]))
     down, _ = await run_test(llm, frames_to_send=[LLMContextFrame(context)])
     said = "".join(f.text for f in down if isinstance(f, LLMTextFrame))
     return said, ran
@@ -223,3 +232,49 @@ async def test_a_reply_with_no_words_and_no_call_is_said_and_reported(monkeypatc
 
     said, ran, reported = await run_llm(monkeypatch, stream)
     assert said == "Sorry, couldn't do that." and reported == ["The model gave no reply."]
+
+
+def small(text, n=3):
+    return [text[i : i + n] for i in range(0, len(text), n)]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'set_language(language="Hindi")',
+        "set_language(language='Hindi')",
+        'set_language{language:"Hindi"}',
+        'set_language{language:<|"|>Hindi<|"|>}',
+        'call:set_language{language:<|"|>Hindi<|"|>}',
+        '_call:set_language{language: "Hindi"}',
+        '```tool_code\nset_language(language="Hindi")\n```',
+        '```python\nset_language(language="Hindi")\n```',
+        'print(set_language(language="Hindi"))',
+        'print(set_language("Hindi"))',
+    ],
+)
+async def test_text_call_forms_run_and_are_never_said(monkeypatch, call):
+    said, ran = await reply(monkeypatch, *small(f"Oh, hello. {call}"))
+    assert said == "Oh, hello. "
+    assert ran == [("set_language", {"language": "Hindi"})]
+
+
+async def test_a_bare_registered_name_as_the_whole_sentence_is_dropped_not_said(monkeypatch):
+    # set_language has a required argument here, so a bare name can't run
+    said, ran = await reply(monkeypatch, "Oh, hello. ", *small("set_language"))
+    assert said == "Oh, hello. "
+    assert ran == []
+
+
+async def test_ordinary_sentences_and_unregistered_names_are_said(monkeypatch):
+    text = "Set your language later; the set_language setting is a thing. foo_bar(x=1) is not a call."
+    said, ran = await reply(monkeypatch, *small(text))
+    assert said == text
+    assert ran == []
+
+
+async def test_a_text_call_never_closed_is_released_as_speech_after_the_limit(monkeypatch):
+    text = 'set_language(language="' + "x" * 500
+    said, ran = await reply(monkeypatch, *small(text, 50))
+    assert said == text
+    assert ran == []

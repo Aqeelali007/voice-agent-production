@@ -1,4 +1,10 @@
-import { DEFAULT_HANDOFF, type Tool } from "@voice/agent-config";
+import {
+  canRecord,
+  DEFAULT_HANDOFF,
+  type Tool,
+  type ToolRole,
+  toolRole,
+} from "@voice/agent-config";
 import {
   type ConnectionHealth,
   connectionHealth,
@@ -13,8 +19,14 @@ import {
   getIntegrationAction,
   integrationCatalog,
 } from "@/server/integrations/catalog";
+import {
+  columnsSummary,
+  parseColumnConfig,
+  rowToolSchema,
+} from "@/server/integrations/providers/google-sheets-columns";
 import { listIntegrations } from "@/server/integrations/integrations";
 import type { OrgScope } from "@/server/tenancy";
+import { canManage } from "@/server/workspace";
 
 const Connections = z.record(z.string(), z.uuid().nullable()); // tool id → integration id, or null
 const NativeAction = z.strictObject({
@@ -88,7 +100,13 @@ function staticInputFields(provider: string) {
 function actionSchema(provider: string, actionId: string): JsonSchema {
   const action = getIntegrationAction(provider, actionId);
   const schema = z.toJSONSchema(action.inputSchema.schema) as JsonSchema;
-  const staticFields = new Set<string>(staticInputFields(provider));
+  // A sheet without its own columns uses the fixed lead fields: `lead` stays, `row` is for the owner's columns.
+  const sheetLead = provider === "google_sheets";
+  const staticFields = new Set<string>(
+    sheetLead
+      ? [...staticInputFields(provider), "row"]
+      : staticInputFields(provider),
+  );
   return {
     ...schema,
     properties: Object.fromEntries(
@@ -96,9 +114,10 @@ function actionSchema(provider: string, actionId: string): JsonSchema {
         ([field]) => !staticFields.has(field),
       ),
     ),
-    required: (schema.required ?? []).filter(
-      (field) => !staticFields.has(field),
-    ),
+    required: [
+      ...(schema.required ?? []).filter((field) => !staticFields.has(field)),
+      ...(sheetLead ? ["lead"] : []),
+    ],
   };
 }
 
@@ -112,15 +131,25 @@ function nativeTool(
   connection: ListedIntegration,
   action: IntegrationAction,
   guidance: string,
+  role?: ToolRole,
 ): Tool {
-  return {
+  // A sheet set up with the owner's own columns: the inputs are those columns (re-saving the action picks up changes).
+  const columns =
+    connection.provider === "google_sheets"
+      ? parseColumnConfig(connection.connectionSettings.columnConfig)
+      : undefined;
+  const tool: Tool = {
     id: `native_${connection.provider}_${action.id}`,
     name: action.name,
-    description: `${action.description} Uses ${connection.name}.`,
-    input_schema: {
-      ...actionSchema(connection.provider, action.id),
-      type: "object",
-    },
+    description: `${action.description} Uses ${connection.name}.${
+      columns ? ` ${columnsSummary(columns)}` : ""
+    }`,
+    input_schema: columns
+      ? rowToolSchema(columns, action.id === "update_lead")
+      : {
+          ...actionSchema(connection.provider, action.id),
+          type: "object",
+        },
     integration_id: connection.id,
     action_id: action.id as Tool["action_id"],
     connection_required: true,
@@ -133,6 +162,10 @@ function nativeTool(
     idempotency_mode: action.idempotency,
     risk: action.risk,
   };
+  // The founder's choice survives a rebuild, except "record" where the action needs the caller's yes.
+  return role && (role !== "record" || canRecord(tool))
+    ? { ...tool, role }
+    : tool;
 }
 
 /** The implemented native actions a connected service can safely expose to this workspace. */
@@ -167,6 +200,31 @@ export async function listAssignableNativeActions(
         confirms: action.confirmationPolicy === "caller_confirmation",
       }));
   });
+}
+
+/** A Custom API tool on a GET connection is a lookup (safe_read); on anything else it carries no mode (approval refuses one). */
+function lookupIfGet(
+  tool: Tool,
+  method: string | undefined,
+  connected: boolean,
+): Tool {
+  if (!connected) return tool;
+  const rest = { ...tool };
+  delete rest.idempotency_mode;
+  return method === "GET" ? { ...rest, idempotency_mode: "safe_read" } : rest;
+}
+
+/**
+ * A "record" role on a custom API tool counts only when the owner set it (setToolRole) on a tool already
+ * connected to that API: a role the builder gave a generic tool (send_email, charge...) is dropped when the tool
+ * is first connected, since a custom API can do anything and record actions run without the caller's yes.
+ */
+function withoutBuilderRecord(tool: Tool, connectingTo: string | null): Tool {
+  if (tool.role !== "record" || connectingTo === tool.integration_id)
+    return tool;
+  const rest = { ...tool };
+  delete rest.role;
+  return rest;
 }
 
 /** Connects Custom API tools and assigns catalog-owned native actions in the agent's draft. */
@@ -213,6 +271,11 @@ export async function connectTools(
   );
   for (const [toolId, text] of savedGuidance)
     if (!text) savedGuidance.delete(toolId);
+  const savedRole = new Map(
+    (existing?.spec?.tools ?? []).flatMap((t) =>
+      t.role ? [[t.id, t.role] as const] : [],
+    ),
+  );
 
   let assignedNativeTools: Tool[] | undefined;
   if (nativeActions) {
@@ -257,7 +320,9 @@ export async function connectTools(
           savedGuidance.get(toolId) ?? defaultGuidance(action.description),
         );
       }
-      assignedNativeTools.push(nativeTool(connection, action, guidance));
+      assignedNativeTools.push(
+        nativeTool(connection, action, guidance, savedRole.get(toolId)),
+      );
     }
   }
 
@@ -269,9 +334,21 @@ export async function connectTools(
         ...draft.tools
           .filter((tool) => !tool.action_id)
           .map((tool) =>
+            lookupIfGet(
+              tool,
+              byId.get(connections[tool.id] ?? "")?.method,
+              tool.id in connections,
+            ),
+          )
+          .map((tool) =>
             tool.id in connections || customGuidance.has(tool.id)
               ? {
-                  ...tool,
+                  ...withoutBuilderRecord(
+                    tool,
+                    tool.id in connections
+                      ? (connections[tool.id] ?? null)
+                      : tool.integration_id,
+                  ),
                   ...(tool.id in connections && {
                     integration_id: connections[tool.id] ?? null,
                   }),
@@ -354,6 +431,7 @@ export async function setIntegrationActions(
                 saved.get(`native_${connection.provider}_${action.id}`)
                   ?.trigger_guidance || defaultGuidance(action.description),
               ),
+              saved.get(`native_${connection.provider}_${action.id}`)?.role,
             ),
           ),
         ],
@@ -387,12 +465,160 @@ export async function attachIntegration(
     true,
   );
   if ("error" in saved) return saved;
+  if (saved.skipped) {
+    // Already on the draft: a sheet's actions are rebuilt so they follow its current columns.
+    const draft = (await getAgent(scope, agentId))?.spec?.tools ?? [];
+    const own = draft.filter(
+      (t) => t.integration_id === integrationId && t.action_id,
+    );
+    if (
+      own.length &&
+      own.every((t) => t.id.startsWith("native_google_sheets_"))
+    )
+      await setIntegrationActions(
+        scope,
+        agentId,
+        integrationId,
+        own.map((t) => t.action_id!),
+      );
+  }
   await mapToolsToNative(scope, agentId); // the agent's generic tools that this service covers become its actions
   return { added: !saved.skipped };
 }
 
+const MANAGERS_ONLY = {
+  error: "Only the workspace's owners and admins can change this.",
+};
+
+const DEFAULT_GUIDANCE_PREFIX = defaultGuidance("");
+
+/**
+ * Owner-written wording is told apart from the default by its start: every default (plain or mapped) begins
+ * with the same sentence and a native action's guidance is never anything else until the owner writes it.
+ * Native actions only; a generic tool's guidance comes from the builder and has no such default.
+ */
+export function customGuidanceOf(
+  tool: Pick<Tool, "action_id" | "trigger_guidance">,
+) {
+  if (!tool.action_id || !tool.trigger_guidance) return undefined;
+  const text = editableGuidance(tool.trigger_guidance);
+  return text.startsWith(DEFAULT_GUIDANCE_PREFIX) ? undefined : text;
+}
+
+export const CUSTOM_GUIDANCE_MIN = 5;
+export const CUSTOM_GUIDANCE_MAX = 300;
+
+/** The owner's own words, cleaned for an AI prompt: no control characters, angle brackets or braces. */
+export function cleanCustomGuidance(raw: string) {
+  return raw
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+    .replace(/[<>{}]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Sets (or, with null, clears back to the default) when the agent uses one action. Draft only. */
+export async function setToolRole(
+  scope: OrgScope,
+  agentId: string,
+  toolId: string,
+  role: ToolRole | null,
+) {
+  if (!canManage(scope)) return MANAGERS_ONLY;
+  const ours = await listIntegrations(scope);
+  return saveDraft(
+    scope,
+    agentId,
+    (draft) => {
+      const target = draft.tools.find((tool) => tool.id === toolId);
+      if (!target) return "Not saved: that action isn't on this agent.";
+      if (role === "record" && !canRecord(target))
+        return "Not saved: this action needs the caller's yes or books or messages them, so it can't run after the call.";
+      // Choosing one of the standard options replaces the owner's own words with the default.
+      let restored: string | undefined;
+      if (customGuidanceOf(target)) {
+        const provider = ours.find(
+          (c) => c.id === target.integration_id,
+        )?.provider;
+        try {
+          restored =
+            defaultGuidance(
+              getIntegrationAction(provider ?? "", target.action_id!)
+                .description,
+            ) +
+            (target.confirmation_mode === "caller_confirmation"
+              ? CONFIRM_SUFFIX
+              : "");
+        } catch {
+          return "Not saved: that action doesn't match the connected service.";
+        }
+      }
+      return {
+        tools: draft.tools.map((tool) => {
+          if (tool.id !== toolId) return tool;
+          const rest = { ...tool };
+          delete rest.role;
+          return {
+            ...(role ? { ...rest, role } : rest),
+            ...(restored && { trigger_guidance: restored }),
+          };
+        }),
+      };
+    },
+    "agent.tools_connected",
+  );
+}
+
+/** "In my own words": the owner's text becomes the action's "When to use", and it is used when the caller's request fits (role request). */
+export async function setToolGuidance(
+  scope: OrgScope,
+  agentId: string,
+  toolId: string,
+  raw: string,
+) {
+  if (!canManage(scope)) return MANAGERS_ONLY;
+  const text = cleanCustomGuidance(raw);
+  if (text.length < CUSTOM_GUIDANCE_MIN || text.length > CUSTOM_GUIDANCE_MAX)
+    return {
+      error: `Not saved: write ${CUSTOM_GUIDANCE_MIN} to ${CUSTOM_GUIDANCE_MAX} characters about when the agent should use this.`,
+    };
+  return saveDraft(
+    scope,
+    agentId,
+    (draft) => {
+      const target = draft.tools.find((tool) => tool.id === toolId);
+      if (!target?.action_id)
+        return "Not saved: that action isn't on this agent.";
+      // A custom text that happens to start like the default would read back as the default.
+      const stored = text.startsWith(DEFAULT_GUIDANCE_PREFIX)
+        ? text.slice(DEFAULT_GUIDANCE_PREFIX.length).trim() || text
+        : text;
+      return {
+        tools: draft.tools.map((tool) =>
+          tool.id === toolId
+            ? {
+                ...tool,
+                role: "request" as const,
+                trigger_guidance:
+                  stored +
+                  (tool.confirmation_mode === "caller_confirmation"
+                    ? CONFIRM_SUFFIX
+                    : ""),
+              }
+            : tool,
+        ),
+      };
+    },
+    "agent.tools_connected",
+  );
+}
+
 export type ServiceCapability = {
   actionId: string;
+  toolId: string; // the draft tool id (set when the action is on)
+  role: ToolRole; // effective: the saved choice, else the default
+  roleSet: boolean; // the founder chose it (not the default)
+  customGuidance?: string; // the founder's own "when to use" words, when set
   label: string;
   description: string;
   access: string;
@@ -433,15 +659,24 @@ export async function listAgentServices(
           .filter((action) => action.implementationState === "implemented")
           .map((action) => ({
             actionId: action.id,
+            toolId: `native_${provider.id}_${action.id}`,
+            ...(() => {
+              const tool = draftTools.find(
+                (t) =>
+                  t.integration_id === connection?.id &&
+                  t.action_id === action.id,
+              );
+              return {
+                role: toolRole(tool ?? { action_id: action.id }),
+                roleSet: Boolean(tool?.role),
+                customGuidance: tool ? customGuidanceOf(tool) : undefined,
+                enabled: Boolean(tool),
+              };
+            })(),
             label: action.name,
             description: action.description,
             access: action.access,
             confirms: action.confirmationPolicy === "caller_confirmation",
-            enabled: draftTools.some(
-              (tool) =>
-                tool.integration_id === connection?.id &&
-                tool.action_id === action.id,
-            ),
           })),
       };
     });
@@ -585,7 +820,12 @@ export async function mapToolsToNative(
         const nativeId = `native_${connection.provider}_${action.id}`;
         const native =
           tools.find((tool) => tool.id === nativeId) ??
-          nativeTool(connection, action, mappedGuidance(action, timeZone));
+          nativeTool(
+            connection,
+            action,
+            mappedGuidance(action, timeZone),
+            generic.role,
+          );
         tools = [
           ...tools
             .map((tool) => (tool.id === toolId ? native : tool))

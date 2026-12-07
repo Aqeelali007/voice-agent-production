@@ -265,6 +265,25 @@ afterEach(() => {
 });
 
 describe("integration execution coordination", () => {
+  test("a safe_read tool is refused once its API no longer uses GET", async () => {
+    const scope = await newScope();
+    const { tool, session } = await graph(scope, {
+      ...customTool,
+      idempotency_mode: "safe_read",
+    }); // the stored API's method is POST
+    const result = await executeAttempt(
+      scope,
+      tool,
+      { phone: "1" },
+      session,
+      randomUUID(),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("no longer uses GET"),
+    });
+  });
+
   test("preserves the Custom API result and records the claim", async () => {
     const scope = await newScope();
     const { tool, session } = await graph(scope, customTool);
@@ -1795,6 +1814,23 @@ describe("rehearsing native actions on the draft", () => {
     );
     expect(done).toMatchObject({ ok: true });
     expect(executeGoogleCalendarAction).toHaveBeenCalledTimes(1);
+  });
+
+  test("an action that was never connected is refused at call time, before any provider I/O", async () => {
+    const scope = await newScope();
+    const { tool, session } = await draft(scope);
+    const result = await executeAttempt(
+      scope,
+      { ...tool, integration_id: null },
+      input,
+      session,
+      randomUUID(),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/isn't connected to an integration/i),
+    });
+    expect(executeGoogleCalendarAction).not.toHaveBeenCalled();
   });
 
   test("a draft tool pointing at another workspace's integration is refused", async () => {

@@ -522,6 +522,16 @@ describe("post-call analysis", () => {
         error: "timed out",
         ms: 5000,
       },
+      {
+        type: "tool",
+        tool: "check_delivery_status",
+        name: "Check delivery status",
+        input: {},
+        ok: false,
+        error: "Held until the caller says yes.",
+        needs_confirmation: true,
+        ms: 0,
+      },
     ]);
     analysisReply = () => ({ ...ANSWER, issues: [] });
 

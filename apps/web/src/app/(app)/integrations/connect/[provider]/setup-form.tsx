@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -11,16 +11,7 @@ import {
   disconnectIntegrationAction,
   saveConnectionSettingsAction,
 } from "./actions";
-
-const FIELDS = [
-  ["firstName", "First name"],
-  ["lastName", "Last name"],
-  ["email", "Email"],
-  ["phone", "Phone"],
-  ["company", "Company"],
-  ["source", "Source"],
-  ["notes", "Notes"],
-] as const;
+import { type SavedColumns, SheetColumns } from "./sheet-columns";
 
 type OpenHours = { open: string; close: string } | null;
 /** Mirrors the server's booking rules (the server validates them again on save). Hours run Sunday first. */
@@ -39,6 +30,7 @@ type Initial = {
   sheetName?: string;
   range?: string;
   mapping?: Record<string, string>;
+  columns?: SavedColumns;
 };
 
 /** Target settings a manager enters after OAuth: a calendar, or a spreadsheet with its column mapping. */
@@ -56,20 +48,14 @@ export function SetupForm({
   const [message, setMessage] = useState<{ error?: string; ok?: string }>();
   const [pending, start] = useTransition();
   const [rules, setRules] = useState(initial.bookingRules);
+  const sheetInput = useRef<unknown>(undefined);
 
   function submit(form: FormData) {
     const text = (key: string) => String(form.get(key) ?? "");
     const input =
       provider === "google_calendar"
         ? { calendarId: text("calendarId"), bookingRules: rules }
-        : {
-            spreadsheetId: text("spreadsheetId"),
-            sheetName: text("sheetName"),
-            range: text("range"),
-            mapping: Object.fromEntries(
-              FIELDS.map(([key]) => [key, text(`map_${key}`)]),
-            ),
-          };
+        : sheetInput.current;
     start(async () => {
       const result = await saveConnectionSettingsAction(
         integrationId,
@@ -101,44 +87,12 @@ export function SetupForm({
       {provider === "google_calendar" && rules && (
         <BookingRulesFields rules={rules} onChange={setRules} />
       )}
-      {provider === "google_calendar" ? null : (
-        <>
-          <TextField
-            name="spreadsheetId"
-            label="Spreadsheet ID"
-            hint="The long ID between /d/ and /edit in the sheet's address."
-            defaultValue={initial.spreadsheetId}
-          />
-          <TextField
-            name="sheetName"
-            label="Sheet (tab) name"
-            defaultValue={initial.sheetName}
-          />
-          <TextField
-            name="range"
-            label="Range (optional)"
-            hint="Leave empty to use columns A to Z."
-            defaultValue={initial.range}
-            required={false}
-          />
-          <fieldset className="grid grid-cols-2 gap-3">
-            <legend className="mb-2 text-sm font-medium">
-              Which column holds each field
-            </legend>
-            {FIELDS.map(([key, label]) => (
-              <div key={key} className="flex flex-col gap-1">
-                <Label htmlFor={`map_${key}`}>{label}</Label>
-                <Input
-                  id={`map_${key}`}
-                  name={`map_${key}`}
-                  placeholder="Column letter, e.g. A"
-                  maxLength={3}
-                  defaultValue={initial.mapping?.[key]}
-                />
-              </div>
-            ))}
-          </fieldset>
-        </>
+      {provider === "google_sheets" && (
+        <SheetColumns
+          integrationId={integrationId}
+          initial={initial}
+          onInput={(value) => (sheetInput.current = value)}
+        />
       )}
       <div className="flex items-center gap-3">
         <Button type="submit" size="sm" disabled={pending}>

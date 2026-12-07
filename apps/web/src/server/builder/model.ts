@@ -17,12 +17,14 @@ import {
   generateInput,
   PROPOSAL_PROMPT,
   proposalInput,
+  RECORD_PROMPT,
   SUMMARY_PROMPT,
   summaryInput,
 } from "@/server/builder/prompts";
 import {
   CallAnalysis,
   CallSummary,
+  CallSummaryWithRecords,
   Draft,
   DiscoveryTurn,
   GeneratedAgent,
@@ -51,6 +53,7 @@ export const GENERATION_TIMEOUT_MS = 600_000;
 // minutes without a reply (undici's headersTimeout). Just under that, so the error can say what happened.
 // shortcut: an answer that takes longer fails; stream Sarvam too if that happens.
 const SARVAM_TIMEOUT_MS = 295_000;
+const GATEWAY_TIMEOUT_MS = 300_000; // a streamed reply that isn't an agent
 
 export const NOT_SET_UP =
   "The builder isn't set up: add SARVAM_API_KEY (or ANTHROPIC_API_KEY) to the repo's .env.";
@@ -63,11 +66,13 @@ type Turn = { role: "user" | "assistant"; content: string };
 type Effort = "low" | "medium";
 
 const provider = () =>
-  env("ANTHROPIC_API_KEY")
-    ? "claude"
-    : env("SARVAM_API_KEY")
-      ? "sarvam"
-      : undefined;
+  env("BUILDER_BASE_URL") && env("BUILDER_API_KEY")
+    ? "gateway"
+    : env("ANTHROPIC_API_KEY")
+      ? "claude"
+      : env("SARVAM_API_KEY")
+        ? "sarvam"
+        : undefined;
 
 export const builderConfigured = () => Boolean(provider());
 
@@ -123,13 +128,21 @@ export async function generateAgent(
 }
 
 /** A finished call's summary, as its agent's design asks (src/server/calls/). */
-export function summarizeCall(...input: Parameters<typeof summaryInput>) {
-  return complete(
-    SUMMARY_PROMPT,
+export async function summarizeCall(...input: Parameters<typeof summaryInput>) {
+  const records = input[3]?.length;
+  const answer = await complete(
+    records ? SUMMARY_PROMPT + RECORD_PROMPT : SUMMARY_PROMPT,
     [{ role: "user", content: summaryInput(...input) }],
-    CallSummary,
+    records ? CallSummaryWithRecords : CallSummary,
     "low",
   );
+  return {
+    summary: answer.summary,
+    record_inputs:
+      "record_inputs" in answer
+        ? (answer.record_inputs as { tool: string; input_json: string }[])
+        : [],
+  };
 }
 
 /** A finished call, checked for the Improvement Center (src/server/improvements/). */
@@ -162,6 +175,7 @@ async function complete<T extends z.ZodType>(
 ): Promise<z.infer<T>> {
   const which = provider();
   if (!which) throw new BuilderError(NOT_SET_UP);
+  if (which === "gateway") return gateway(system, messages, schema, agent);
   return which === "claude"
     ? claude(system, messages, schema, effort, agent)
     : sarvam(system, messages, schema, agent);
@@ -282,6 +296,129 @@ async function sarvam<T extends z.ZodType>(
     throw refused();
   if (choice?.finish_reason === "length") throw cutOff();
   return parseAnswer(schema, choice?.message?.content);
+}
+
+/**
+ * Any OpenAI-compatible gateway (aicredits.in: https://aicredits.in/docs/api-reference), streamed. Strict
+ * json_schema is only supported there for GPT models, so the schema goes in the prompt and the answer is
+ * checked here.
+ */
+async function gateway<T extends z.ZodType>(
+  system: string,
+  messages: Turn[],
+  schema: T,
+  agent: boolean,
+): Promise<z.infer<T>> {
+  const model = env("BUILDER_MODEL");
+  if (!model)
+    throw new BuilderError(
+      "Set BUILDER_MODEL to one of your provider's model names.",
+    );
+  const jsonSchema = JSON.stringify({
+    ...z.toJSONSchema(schema),
+    $schema: undefined,
+  });
+  let finish: string | undefined;
+  let answer = "";
+  try {
+    const response = await fetch(
+      `${env("BUILDER_BASE_URL")!.replace(/\/+$/, "")}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${env("BUILDER_API_KEY")}`,
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: agent ? AGENT_MAX_TOKENS.sarvam : MAX_TOKENS,
+          stream: true,
+          response_format: { type: "json_object" },
+          messages: [
+            {
+              role: "system",
+              content: `${system}\n\nAnswer with one JSON object only that matches this JSON Schema:\n${jsonSchema}`,
+            },
+            ...messages,
+          ],
+        }),
+        signal: AbortSignal.timeout(
+          agent ? GENERATION_TIMEOUT_MS : GATEWAY_TIMEOUT_MS,
+        ),
+      },
+    );
+    if (!response.ok) {
+      const body = await response.text();
+      if (response.status === 401 || response.status === 403)
+        throw new BuilderError(
+          "The builder's API key was rejected. Check BUILDER_API_KEY.",
+        );
+      if (response.status === 402)
+        throw new BuilderError(
+          "The builder's credits have run out. Add credits with your provider, then try again.",
+        );
+      if (response.status === 429)
+        throw new BuilderError(
+          "The builder is busy right now. Please try again in a minute.",
+        );
+      console.error(
+        "builder request failed",
+        response.status,
+        body.slice(0, 500),
+      );
+      throw new BuilderError(
+        "The builder ran into a problem. Please try again.",
+      );
+    }
+    // Server-sent events: "data: {json}" lines, then "data: [DONE]"; reasoning deltas are skipped.
+    const decoder = new TextDecoder();
+    let pending = "";
+    const take = (line: string) => {
+      if (!line.startsWith("data:") || line.includes("[DONE]")) return;
+      const choice = (
+        parseJson(line.slice(5)) as
+          | {
+              choices?: {
+                finish_reason?: string | null;
+                delta?: { content?: string | null };
+              }[];
+            }
+          | undefined
+      )?.choices?.[0];
+      answer += choice?.delta?.content ?? "";
+      finish = choice?.finish_reason ?? finish;
+    };
+    const reader = response.body!.getReader();
+    for (let r = await reader.read(); !r.done; r = await reader.read()) {
+      pending += decoder.decode(r.value, { stream: true });
+      const lines = pending.split("\n");
+      pending = lines.pop()!;
+      lines.forEach(take);
+    }
+    take(pending + decoder.decode());
+  } catch (error) {
+    if (error instanceof BuilderError) throw error;
+    if (error instanceof Error && error.name === "TimeoutError")
+      throw tookTooLong();
+    throw new BuilderError(
+      "Couldn't reach the builder. Check the internet connection and try again.",
+    );
+  }
+  if (finish === "content_filter") throw refused();
+  if (finish === "length") throw cutOff();
+  // Models often wrap the JSON in a fence or add words around it: take from the first { to the last }.
+  const text = answer.replace(/```(?:json)?/g, "");
+  const parsed = schema.safeParse(
+    parseJson(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)),
+  );
+  if (!parsed.success) {
+    console.error("builder answer wasn't usable", {
+      finish,
+      length: answer.length,
+    });
+    throw notUsable();
+  }
+  return parsed.data;
 }
 
 function parseAnswer<T extends z.ZodType>(

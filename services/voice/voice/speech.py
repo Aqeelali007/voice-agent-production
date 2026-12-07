@@ -1,7 +1,7 @@
 """Speech delivery (new_features.md Part 1): what the voice says, and how.
 
 - SpokenText, between the LLM and the TTS: stage directions, markup and emojis never reach the voice, the
-  transcript or the context.
+  transcript or the context. The one markup kept is our emotion marker ({happy}), for emotion_transform.
 - pronunciation_transform, on the TTS: the spec's pronunciations, in the text sent to the voice only.
 - heard_words and clarity: the STT's confidence in each word of a turn, where it gives one (4.1). Each
   turn's words are kept by the "heard" CallReporter (voice/pipeline.py).
@@ -26,6 +26,7 @@ from pipecat.utils.text.transforms import replace_text
 from pipecat.utils.text.transforms.text_transform import TextTransform
 
 from voice import spec as specs
+from voice.prompts import EMOTIONS
 
 # --- spoken text ---
 
@@ -36,6 +37,8 @@ LONGEST_ANNOTATION = 120  # characters; an opener with no closer by then is a st
 HOLD_CHARS = 40
 SENTENCE_END = re.compile(r"[.?!।]")
 EMOJI = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\u2b00-\u2bff\ufe0f]")
+EMOTION_MARK = re.compile(r"\{(" + "|".join(EMOTIONS) + r")\}")  # our emotion marker: {happy}
+BAD_MARK = re.compile(r"\{\s*[A-Za-z]{1,20}\s*\}")  # a marker-like word in braces that isn't one of ours
 MARKUP = re.compile(r"[#_`~\])]")  # markdown symbols, and closers left without an opener
 
 
@@ -45,6 +48,18 @@ def _spoken(held: str, final: bool) -> tuple[str, str]:
     said, i = [], 0
     while i < len(held):
         c = held[i]
+        if c == "{" and (m := EMOTION_MARK.match(held, i)):  # kept whole, for the TTS to turn into its tag
+            said.append(m.group())
+            i = m.end()
+            continue
+        if c in "{}":  # a marker was taken whole above, so any other brace is stray: dropped
+            if c == "{" and not final and any(f"{{{e}}}".startswith(held[i:]) for e in EMOTIONS):
+                break  # a marker may be completed by the next chunk
+            if c == "{" and (m := BAD_MARK.match(held, i)):
+                i = m.end()  # a misspelt marker ({Happy}, {surprised}): its word must not be said either
+                continue
+            i += 1
+            continue
         if held.startswith("**", i):
             i += 2
             continue
@@ -63,7 +78,7 @@ def _spoken(held: str, final: bool) -> tuple[str, str]:
             continue
         said.append(c)
         i += 1
-    return MARKUP.sub("", EMOJI.sub("", "".join(said))), held[i:]
+    return MARKUP.sub("", EMOJI.sub("", "".join(said))).replace("!", "."), held[i:]
 
 
 class SpokenText(FrameProcessor):
@@ -101,6 +116,22 @@ class SpokenText(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+def emotion_transform(translate) -> TextTransform:
+    """For the TTS's text_transforms: each emotion marker becomes the voice's own tag (`translate`, from
+    voice/tts.py Provider.emotion), or is removed when the voice has none. The transcript and the context
+    keep the marker (Pipecat's TTS transforms reach the voice only); strip_emotions cleans what's reported."""
+
+    async def transform(text: str, text_type: str) -> str:
+        return EMOTION_MARK.sub(lambda m: translate(m.group(1)) if translate else "", text)
+
+    return transform
+
+
+def strip_emotions(text: str) -> str:
+    """The text without emotion markers, for the "said" events and the openings."""
+    return re.sub(r"\s{2,}", " ", EMOTION_MARK.sub("", text)).strip()
+
+
 # A letter, digit or Indic sign: a pronunciation replaces whole words only (। and ॥ end words).
 WORD_CHAR = r"[\w\u0900-\u0963\u0966-\u0dff]"
 
@@ -111,7 +142,11 @@ def pronunciation_transform(pronunciations: list[specs.Pronunciation]) -> TextTr
     longest_first = sorted(pronunciations, key=lambda p: -len(p.word))
     return replace_text(
         [
-            (rf"(?i)(?<!{WORD_CHAR}){re.escape(p.word)}(?!{WORD_CHAR})", p.say_as.replace("\\", r"\\"))
+            # never inside an emotion marker ({calm}), which the emotion transform still has to find
+            (
+                rf"(?i)(?<![{{]|{WORD_CHAR}){re.escape(p.word)}(?![}}]|{WORD_CHAR})",
+                p.say_as.replace("\\", r"\\"),
+            )
             for p in longest_first
         ]
     )
@@ -130,9 +165,8 @@ def heard_words(frame: TranscriptionFrame) -> Heard | None:
     """A final transcript's words with the STT's confidence, or None when it gave none.
     Soniox: the result is its final tokens, each with `confidence` (0 to 1); a word may come in pieces,
     words split at whitespace anywhere in a token (pipecat/services/soniox/stt.py). A piece with no word
-    character (punctuation) joins its word without its confidence. Scribe with include_timestamps: the result
-    is the committed_transcript_with_timestamps message, each word with `logprob` (a log probability)
-    (pipecat/services/elevenlabs/stt.py). Sonex's finals, and typed text, carry none."""
+    character (punctuation) joins its word without its confidence. ElevenLabs Scribe's word logprobs are not
+    used (they marked clearly heard turns unclear), and Sonex's finals and typed text carry none."""
     result, words, new_word = frame.result, [], True
     if isinstance(result, list):
         for token in result:
@@ -150,14 +184,6 @@ def heard_words(frame: TranscriptionFrame) -> Heard | None:
                     known = [c for c in (words[-1][1], sure) if c is not None]
                     words[-1] = (words[-1][0] + piece, min(known) if known else None)
                 new_word = False
-    elif isinstance(result, dict) and isinstance(result.get("words"), list):
-        for word in result["words"]:
-            if not isinstance(word, dict) or word.get("type") != "word":
-                continue  # spacing, audio events
-            logprob = word.get("logprob")
-            if not isinstance(logprob, int | float) or math.isnan(logprob):
-                return None
-            words.append((str(word.get("text") or "").strip(), math.exp(min(logprob, 0.0))))
     words = [w for w in words if w[0]]
     return words if any(c is not None for _, c in words) else None
 

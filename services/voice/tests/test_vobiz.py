@@ -227,6 +227,7 @@ class Dashboard:
     def __init__(self, spec=SPEC):
         self.spec = spec
         self.records, self.starts, self.hangups, self.transfers = [], [], 0, []
+        self.progress = []
         self.dialing = asyncio.Event()  # set when a transfer has been asked for
         self.start_lands = True  # False: its retries go on until the call is over
         self.saves = None  # the end report's answer (None: it couldn't be saved)
@@ -253,6 +254,9 @@ class Dashboard:
         return time.time()
 
     async def report_call(self, method, record):
+        if method == "PUT":  # progress saves
+            self.progress.append(record)
+            return {"ok": True}
         self.records.append((method, record))
         return self.saves
 

@@ -374,7 +374,7 @@ def test_all_the_attempts_together_are_short():
     from voice.runtime_api import REPORTS
 
     total = {method: limit * (len(waits) + 1) + sum(waits) for method, (limit, waits) in REPORTS.items()}
-    assert total == {"POST": 10, "PATCH": 18}
+    assert total == {"POST": 10, "PATCH": 18, "PUT": 3}
 
 
 async def test_once_told_to_stop_it_makes_no_more_attempts_but_lets_the_one_in_flight_finish(

@@ -5,6 +5,7 @@ import { Suspense } from "react";
 import { z } from "zod";
 
 import { ConfirmDialog } from "@/app/(app)/agents/[id]/_components/confirm-dialog";
+import { FlexibleNotice } from "@/app/(app)/agents/[id]/voice/flexible-notice";
 import { VoiceForm } from "@/app/(app)/agents/[id]/voice/voice-form";
 import {
   deleteAgentAction,
@@ -85,7 +86,12 @@ async function Settings({
             <h2 id="on-every-call" className="font-semibold">
               On every call
             </h2>
+            <FlexibleNotice
+              agentId={agent.id}
+              guided={spec.conversation?.mode !== "open"}
+            />
             <VoiceForm
+              key={spec.conversation?.mode ?? "guided"}
               agentId={agent.id}
               part="calls"
               languages={spec.languages}
@@ -93,6 +99,7 @@ async function Settings({
               speech={spec.speech}
               callLimit={spec.call_limit}
               handoff={spec.handoff}
+              conversation={spec.conversation}
               timeZones={TIME_ZONES}
             />
           </section>

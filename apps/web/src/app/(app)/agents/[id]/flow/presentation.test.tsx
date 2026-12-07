@@ -150,3 +150,13 @@ describe("finish your call script guide", () => {
     expect(html).not.toContain("Next: review and approve");
   });
 });
+
+describe("step details", () => {
+  test("a step that collects details shows them with add and remove", () => {
+    const spec = fixture("gas-support-telugu");
+    const html = render(spec);
+    expect(html).toContain("What it asks for");
+    expect(html).toContain("Add detail");
+    expect(html).toContain("Saved as ");
+  });
+});

@@ -172,6 +172,7 @@ export function checked(
     if (
       e.type === "tool" &&
       !e.ok &&
+      !e.needs_confirmation &&
       !issues.some((i) => i.kind === "tool_failure" && i.step_id === step)
     )
       issues.push({

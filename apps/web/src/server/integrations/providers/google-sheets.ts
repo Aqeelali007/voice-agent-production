@@ -8,6 +8,11 @@ import {
   loadOAuthCredential,
   rotateOAuthCredential,
 } from "@/server/integrations/oauth";
+import {
+  type ColumnConfig,
+  parseColumnConfig,
+  validateRow,
+} from "@/server/integrations/providers/google-sheets-columns";
 import { callerKey as callerKeyOf } from "@/server/telephony/caller-key";
 import { toE164 } from "@/server/telephony/vobiz";
 import { type OrgScope, withOrg } from "@/server/tenancy";
@@ -107,7 +112,8 @@ const LEAD_FIELDS = [
   "notes",
 ] as const;
 type LeadField = (typeof LEAD_FIELDS)[number];
-type Lead = Partial<Record<LeadField, string>>;
+// Cell values by key: a lead field name (fixed fields) or a column key (the owner's own columns).
+type Lead = Record<string, string | number>;
 
 const ActionMetadata = z.strictObject({
   idempotencyKey: z.string().trim().min(1).max(500),
@@ -122,7 +128,9 @@ const ConnectionSettings = z.looseObject({
     .regex(/^[A-Za-z0-9_-]+$/),
   sheetName: z.string().trim().min(1).max(300),
   range: z.string().trim().min(1).max(500),
-  columnMapping: z.string().min(2).max(16_000),
+  // One of the two: the old fixed lead fields, or the owner's own columns (wins when both are present).
+  columnMapping: z.string().min(2).max(16_000).optional(),
+  columnConfig: z.string().min(2).max(64_000).optional(),
 });
 const Column = z
   .string()
@@ -145,8 +153,8 @@ export function missingRequiredSheetFields(
 ): LeadField[] {
   const lead = (
     getIntegrationAction("google_sheets", "append_lead").inputSchema
-      .schema as z.ZodObject<{ lead: z.ZodObject }>
-  ).shape.lead.shape;
+      .schema as z.ZodObject<{ lead: z.ZodOptional<z.ZodObject> }>
+  ).shape.lead.unwrap().shape;
   return LEAD_FIELDS.filter(
     (field) =>
       lead[field] &&
@@ -211,7 +219,12 @@ interface ConfiguredConnection {
   spreadsheetId: string;
   sheetName: string;
   range: string;
-  mapping: Partial<Record<LeadField, string>>;
+  /** key (lead field or column key) -> column letter. */
+  mapping: Record<string, string>;
+  /** The key of the column that holds the caller's phone number, when there is one. */
+  phoneKey?: string;
+  /** Set for the owner's own columns; absent for the old fixed lead fields. */
+  columns?: ColumnConfig;
   rangeStartColumn: number;
   rangeEndColumn: number;
   firstRow?: number;
@@ -238,14 +251,26 @@ function quoteSheetName(value: string) {
 function parseConnectionSettings(value: unknown): ConfiguredConnection {
   const parsed = ConnectionSettings.safeParse(value);
   if (!parsed.success) throw new GoogleSheetsActionError("configuration");
-  let mappingValue: unknown;
-  try {
-    mappingValue = JSON.parse(parsed.data.columnMapping);
-  } catch {
-    throw new GoogleSheetsActionError("configuration");
+  const columns = parseColumnConfig(parsed.data.columnConfig);
+  let mapping: { success: boolean; data?: Record<string, string> };
+  if (parsed.data.columnConfig !== undefined) {
+    mapping = {
+      success: columns !== undefined,
+      data: Object.fromEntries(
+        (columns?.columns ?? []).map((c) => [c.key, c.letter]),
+      ),
+    };
+  } else {
+    let mappingValue: unknown;
+    try {
+      mappingValue = JSON.parse(parsed.data.columnMapping ?? "");
+    } catch {
+      throw new GoogleSheetsActionError("configuration");
+    }
+    mapping = ColumnMapping.safeParse(mappingValue);
   }
-  const mapping = ColumnMapping.safeParse(mappingValue);
-  if (!mapping.success) throw new GoogleSheetsActionError("configuration");
+  if (!mapping.success || !mapping.data)
+    throw new GoogleSheetsActionError("configuration");
 
   const a1 =
     /^(?:('(?:[^']|'')+'|[^!]+)!)?([A-Z]{1,3})([1-9]\d*)?(?::([A-Z]{1,3})([1-9]\d*)?)?$/i.exec(
@@ -281,6 +306,12 @@ function parseConnectionSettings(value: unknown): ConfiguredConnection {
     sheetName: parsed.data.sheetName,
     range: parsed.data.range,
     mapping: mapping.data,
+    phoneKey: columns
+      ? columns.columns.find((c) => c.callerPhone)?.key
+      : mapping.data.phone
+        ? "phone"
+        : undefined,
+    columns,
     rangeStartColumn,
     rangeEndColumn,
     firstRow,
@@ -304,7 +335,8 @@ function parsedInput(
   spreadsheetId: string;
   sheetName: string;
   rowNumber?: number;
-  lead: Lead;
+  lead?: Lead;
+  row?: Record<string, unknown>;
 } {
   const parsed = getIntegrationAction(
     "google_sheets",
@@ -315,7 +347,8 @@ function parsedInput(
     spreadsheetId: string;
     sheetName: string;
     rowNumber?: number;
-    lead: Lead;
+    lead?: Lead;
+    row?: Record<string, unknown>;
   };
 }
 
@@ -330,9 +363,7 @@ function requireWriteMetadata(
 // Optional fields with no column are skipped; required ones always have a column (see ColumnMapping).
 function mappedLead(config: ConfiguredConnection, lead: Lead): Lead {
   const mapped = Object.fromEntries(
-    Object.entries(lead).filter(
-      ([field]) => config.mapping[field as LeadField],
-    ),
+    Object.entries(lead).filter(([field]) => config.mapping[field]),
   );
   if (!Object.keys(mapped).length)
     throw new GoogleSheetsActionError("unmapped_field");
@@ -366,7 +397,7 @@ async function loadConnection(scope: OrgScope, integrationId: string) {
   return parseConnectionSettings(connection.settings);
 }
 
-async function authorizedFetch<T>(
+export async function authorizedFetch<T>(
   fetchBoundary: typeof fetch,
   url: string,
   init: RequestInit,
@@ -448,7 +479,7 @@ async function readBoundedBody(
   return body;
 }
 
-async function validAccessToken(
+export async function validAccessToken(
   scope: OrgScope,
   integrationId: string,
   options: Required<
@@ -520,7 +551,7 @@ async function validAccessToken(
   }
 }
 
-function requestHeaders(accessToken: string) {
+export function requestHeaders(accessToken: string) {
   return {
     accept: "application/json",
     authorization: `Bearer ${accessToken}`,
@@ -601,8 +632,11 @@ async function findCallerRows(
   accessToken: string,
   options: Required<Pick<GoogleSheetsExecutionOptions, "fetch" | "timeoutMs">>,
 ): Promise<number[]> {
-  const column = config.mapping.phone!;
-  const first = config.firstRow ?? 1;
+  const column = config.mapping[config.phoneKey!]!;
+  const first = Math.max(
+    config.firstRow ?? 1,
+    config.columns ? config.columns.headerRow + 1 : 1,
+  );
   const last = Math.min(
     config.lastRow ?? Number.POSITIVE_INFINITY,
     first + MAX_LOOKUP_ROWS - 1,
@@ -664,8 +698,8 @@ async function appendLead(
     { length: config.rangeEndColumn - config.rangeStartColumn + 1 },
     (_, offset) => {
       const column = offset + config.rangeStartColumn;
-      const entry = LEAD_FIELDS.find(
-        (field) => columnNumber(config.mapping[field] ?? "") === column,
+      const entry = Object.keys(config.mapping).find(
+        (key) => columnNumber(config.mapping[key]!) === column,
       );
       return entry ? (lead[entry] ?? "") : "";
     },
@@ -733,16 +767,15 @@ async function updateLead(
 ): Promise<GoogleSheetsActionResult> {
   if (
     (config.firstRow !== undefined && rowNumber < config.firstRow) ||
-    (config.lastRow !== undefined && rowNumber > config.lastRow)
+    (config.lastRow !== undefined && rowNumber > config.lastRow) ||
+    (config.columns && rowNumber <= config.columns.headerRow) // never the header
   )
     throw new GoogleSheetsActionError("invalid_input");
-  const data = (Object.entries(lead) as [LeadField, string][]).map(
-    ([field, value]) => ({
-      range: `${quoteSheetName(config.sheetName)}!${config.mapping[field]}${rowNumber}`,
-      majorDimension: "ROWS",
-      values: [[value]],
-    }),
-  );
+  const data = Object.entries(lead).map(([field, value]) => ({
+    range: `${quoteSheetName(config.sheetName)}!${config.mapping[field]}${rowNumber}`,
+    majorDimension: "ROWS",
+    values: [[value]],
+  }));
   const url = new URL(
     `/v4/spreadsheets/${encodeURIComponent(config.spreadsheetId)}/values:batchUpdate`,
     GOOGLE_SHEETS_API.valuesOrigin,
@@ -828,7 +861,23 @@ export async function executeGoogleSheetsAction(
     parsed.sheetName !== config.sheetName
   )
     throw new GoogleSheetsActionError("invalid_input");
-  const lead = mappedLead(config, parsed.lead);
+  // The owner's own columns take `row`, checked against the CURRENT columns; the old fixed fields take `lead`.
+  let lead: Lead;
+  if (config.columns) {
+    const cells = parsed.row
+      ? validateRow(config.columns, parsed.row, action === "update_lead")
+      : undefined;
+    if (!cells) throw new GoogleSheetsActionError("invalid_input");
+    lead = cells;
+  } else {
+    if (!parsed.lead) throw new GoogleSheetsActionError("invalid_input");
+    lead = mappedLead(config, parsed.lead);
+  }
+  const phoneKey = config.phoneKey;
+  const phoneColumn = phoneKey ? config.mapping[phoneKey] : undefined;
+  const givenPhone = phoneKey
+    ? String((parsed.lead ?? parsed.row)?.[phoneKey] ?? "") || undefined
+    : undefined;
   const options = {
     fetch: executionOptions.fetch ?? fetch,
     now: executionOptions.now ?? new Date(),
@@ -840,15 +889,14 @@ export async function executeGoogleSheetsAction(
   const phoneCall = executionOptions.channel === "phone";
   if (action === "update_lead" && phoneCall) {
     // The caller must never rewrite their phone cell, and a row can only be proven theirs by a phone column.
-    delete lead.phone;
+    if (phoneKey) delete lead[phoneKey];
     if (!Object.keys(lead).length)
       throw new GoogleSheetsActionError("invalid_input");
-    if (!config.mapping.phone)
-      throw new GoogleSheetsActionError("caller_unverifiable");
+    if (!phoneColumn) throw new GoogleSheetsActionError("caller_unverifiable");
   }
   const accessToken = await validAccessToken(scope, integrationId, options);
-  const matches = config.mapping.phone
-    ? callerMatcher(scope.organizationId, executionOptions, parsed.lead.phone)
+  const matches = phoneColumn
+    ? callerMatcher(scope.organizationId, executionOptions, givenPhone)
     : undefined;
   const rows = matches
     ? await findCallerRows(config, matches, accessToken, options)
@@ -859,8 +907,13 @@ export async function executeGoogleSheetsAction(
     if (rows[0] === undefined) {
       // On a phone call only the caller's own number may be written, so the model cannot plant a row under
       // someone else's number.
-      if (phoneCall && lead.phone !== undefined && !matches?.(lead.phone))
-        delete lead.phone;
+      if (
+        phoneCall &&
+        phoneKey &&
+        lead[phoneKey] !== undefined &&
+        !matches?.(String(lead[phoneKey]))
+      )
+        delete lead[phoneKey];
       result = await appendLead(config, lead, accessToken, options);
     } else {
       // The row already holds the caller's number; a phone call must not be able to change it.
@@ -868,7 +921,7 @@ export async function executeGoogleSheetsAction(
         Object.entries(lead).filter(
           ([field, value]) =>
             value !== "" &&
-            !(executionOptions.channel === "phone" && field === "phone"),
+            !(executionOptions.channel === "phone" && field === phoneKey),
         ),
       ) as Lead;
       result = Object.keys(given).length
@@ -877,14 +930,14 @@ export async function executeGoogleSheetsAction(
             kind: "sheet_row",
             spreadsheetId: config.spreadsheetId,
             sheetName: config.sheetName,
-            range: `${config.sheetName}!${config.mapping.phone}${rows[0]}`,
+            range: `${config.sheetName}!${phoneColumn}${rows[0]}`,
             rowNumber: rows[0],
           };
       result.existingRow = true;
     }
   } else {
     let row = parsed.rowNumber;
-    if (config.mapping.phone) {
+    if (phoneColumn) {
       // With a phone column the row is always proven to be the caller's.
       if (row === undefined) {
         if (rows[0] === undefined)

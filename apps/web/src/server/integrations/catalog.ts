@@ -220,15 +220,34 @@ const sheetTarget = {
   spreadsheetId: z.string().trim().min(1).max(500),
   sheetName: z.string().trim().min(1).max(300),
 };
-const appendLeadInput = z.strictObject({ ...sheetTarget, lead: sheetLead });
-const updateLeadInput = z.strictObject({
-  ...sheetTarget,
-  // Optional: the caller's own row is found by their phone number; a row given here is checked against it.
-  rowNumber: z.number().int().min(1).optional(),
-  lead: sheetLead.partial().refine((lead) => Object.keys(lead).length > 0, {
-    message: "Provide at least one lead field to update.",
-  }),
-});
+// Two shapes: `lead` (connections set up with the fixed lead fields) or `row` (the owner's own columns, keyed by
+// the column keys saved in the connection; checked against those columns at execution).
+const sheetRow = z
+  .record(z.string().max(60), z.union([z.string().max(2000), z.number()]))
+  .refine((row) => Object.keys(row).length <= 60);
+const oneShape = (value: { lead?: unknown; row?: unknown }) =>
+  (value.lead === undefined) !== (value.row === undefined);
+const appendLeadInput = z
+  .strictObject({
+    ...sheetTarget,
+    lead: sheetLead.optional(),
+    row: sheetRow.optional(),
+  })
+  .refine(oneShape, { message: "Provide the row to add." });
+const updateLeadInput = z
+  .strictObject({
+    ...sheetTarget,
+    // Optional: the caller's own row is found by their phone number; a row given here is checked against it.
+    rowNumber: z.number().int().min(1).optional(),
+    lead: sheetLead
+      .partial()
+      .refine((lead) => Object.keys(lead).length > 0, {
+        message: "Provide at least one lead field to update.",
+      })
+      .optional(),
+    row: sheetRow.optional(),
+  })
+  .refine(oneShape, { message: "Provide the values to update." });
 const sheetRowOutput = z.strictObject({
   kind: z.literal("sheet_row"),
   spreadsheetId: z.string().min(1).max(500),
@@ -508,16 +527,16 @@ const googleCalendarProvider = provider({
 const googleSheetsProvider = provider({
   id: "google_sheets",
   name: "Google Sheets",
-  description: "Append and update lead rows in a connected spreadsheet.",
+  description: "Add and update rows in your own connected spreadsheet.",
   category: "CRM and Lead Management",
   authentication: "oauth",
   actions: [
     action({
       id: "append_lead",
       providerId: "google_sheets",
-      name: "Append lead",
+      name: "Add a row",
       description:
-        "Save a lead as a spreadsheet row. A caller already in the sheet has their row updated, not duplicated.",
+        "Save the caller's details as a row in your spreadsheet. A caller already in the sheet has their row updated, not duplicated.",
       category: "CRM and Lead Management",
       inputSchema: schema(
         "google_sheets.append_lead.input.v1",
@@ -542,7 +561,7 @@ const googleSheetsProvider = provider({
     action({
       id: "update_lead",
       providerId: "google_sheets",
-      name: "Update lead",
+      name: "Update the caller's row",
       description:
         "Update this caller's own spreadsheet row. Leave rowNumber out: the row is found by the caller's phone number.",
       category: "CRM and Lead Management",

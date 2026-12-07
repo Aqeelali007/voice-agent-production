@@ -18,7 +18,24 @@ from voice.handoff import TransferResult
 from voice.spec import Handoff, parse_spec
 
 FIXTURE = Path(__file__).parents[3] / "packages/agent-config/fixtures/spec/valid/gas-support-telugu.json"
-SPEC = parse_spec(json.loads(FIXTURE.read_text("utf-8")))
+_FIXTURE = parse_spec(json.loads(FIXTURE.read_text("utf-8")))
+# The runtime only offers tools that are connected: one integration each (tests may reconnect them).
+SPEC = _FIXTURE.model_copy(
+    update={
+        "tools": [
+            t.model_copy(update={"integration_id": f"22222222-2222-4222-8222-{i:012d}"})
+            for i, t in enumerate(_FIXTURE.tools)
+        ]
+    }
+)
+
+
+def unconnected(spec=SPEC):
+    """The spec with no tool connected to an integration: none can run, so none is offered (no jump steps)."""
+    tools = [t.model_copy(update={"integration_id": None}) for t in spec.tools]
+    return spec.model_copy(update={"tools": tools})
+
+
 HANDOFF = {
     "enabled": True,
     "team": "the duty manager",
@@ -140,7 +157,7 @@ class FakeSmartTurn(BaseSmartTurn):
 
 class FakeScribe:
     """Scribe v2 Realtime's socket, in memory: records what the STT sends, and answers each commit with the
-    next transcript after `delay` seconds, as Scribe does with word timestamps on (every word sure)."""
+    next transcript after `delay` seconds, as Scribe does."""
 
     state = State.OPEN
 
@@ -155,13 +172,8 @@ class FakeScribe:
         self.sent.append(message)
         if message["commit"]:
             text = self.transcripts.pop(0) if self.transcripts else ""
-            # Timestamps on (TurnCommitElevenLabsSTT): each commit gets both; Pipecat uses the second.
-            words = [{"text": w, "type": "word", "logprob": 0.0} for w in text.split()]
-            for reply in (
-                {"message_type": "committed_transcript", "text": text},
-                {"message_type": "committed_transcript_with_timestamps", "text": text, "words": words},
-            ):
-                asyncio.get_running_loop().call_later(self.delay, self._replies.put_nowait, json.dumps(reply))
+            reply = {"message_type": "committed_transcript", "text": text}
+            asyncio.get_running_loop().call_later(self.delay, self._replies.put_nowait, json.dumps(reply))
 
     def __aiter__(self):
         return self

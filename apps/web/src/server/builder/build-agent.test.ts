@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { AgentSpec, validateWorkflow } from "@voice/agent-config";
 import { describe, expect, test } from "vitest";
@@ -6,9 +7,12 @@ import { z } from "zod";
 import { bakeryResponse } from "@/server/builder/bakery-response";
 import {
   buildAgent,
+  closingFlags,
   isUsable,
   LONGEST_PROMPT,
+  makeFlexible,
   questionsFor,
+  unconfirmedWrites,
 } from "@/server/builder/build-agent";
 import { defaultVoice } from "@/server/builder/builder";
 import { Answers, GeneratedAgent } from "@/server/builder/schemas";
@@ -96,6 +100,28 @@ describe("the response", () => {
       }
     },
   );
+
+  test("tools get a role, and a record tool runs after the call instead of as a step", () => {
+    const response = bakeryResponse();
+    response.tools.find((t) => t.id === "create_ticket")!.role = "record";
+    response.post_call_actions = response.post_call_actions.filter(
+      (a) => a.tool !== "create_ticket",
+    );
+    const { spec } = build(response);
+    const role = (id: string) => spec.tools.find((t) => t.id === id)!.role;
+    expect(role("find_order")).toBe("request");
+    expect(role("save_to_crm")).toBe("record");
+    expect(role("create_ticket")).toBe("record");
+    expect(spec.workflow.nodes.some((n) => n.tool === "create_ticket")).toBe(
+      false,
+    );
+    expect(
+      spec.post_call_actions.filter((a) => a.tool === "create_ticket"),
+    ).toEqual([
+      expect.objectContaining({ type: "tool", tool: "create_ticket" }),
+    ]);
+    expect(validateWorkflow(spec)).toEqual([]);
+  });
 
   test("stored as JSON, it reads back the same and builds the same agent", () => {
     const response = GeneratedAgent.parse(bakeryResponse());
@@ -600,7 +626,7 @@ describe("turning off paths", () => {
   });
 
   test("a step in the middle is skipped, and the greeting and the last call ending always stay", () => {
-    const middle = turningOff("payment_link", "confirm");
+    const middle = turningOff("payment_link");
     expect(middle.spec.workflow.edges).toContainEqual(
       expect.objectContaining({
         source: "pickup_time",
@@ -924,19 +950,107 @@ describe("write steps", () => {
     return r;
   };
 
-  test("one that follows a confirmation is fine", () => {
-    expect(build(booking()).problems).toEqual([]);
+  test("an open-mode agent is not checked for a confirmation step", () => {
+    const agent = build(booking());
+    expect(agent.spec.conversation).toEqual({
+      mode: "open",
+      end_uninterested: false,
+    });
+    expect(agent.problems).toEqual([]);
   });
 
-  test("one that follows another kind of step is flagged", () => {
-    const r = booking();
-    r.steps.find((s) => s.id === "confirm")!.exits = [
-      { to: "faq", kind: "next", condition: "" },
-    ];
-    r.steps.find((s) => s.id === "faq")!.exits = [
-      { to: "place_order", kind: "next", condition: "" },
-    ];
-    const codes = build(r).problems.map((p) => p.code);
+  test("a guided one is flagged when a write follows another kind of step, and fine after a confirmation", () => {
+    const { spec } = build(booking());
+    const guided = {
+      ...spec,
+      conversation: { mode: "guided" as const, end_uninterested: false },
+    };
+    const codes = unconfirmedWrites(guided).map((p) => p.code);
     expect(codes).toContain("write_without_confirmation");
+    const place = spec.workflow.nodes.find((n) => n.id === "place_order")!;
+    const into = spec.workflow.edges.find(
+      (e) => e.target === "place_order" && e.kind === "next",
+    )!;
+    const nodes = spec.workflow.nodes.map((n) =>
+      n.id === into.source ? { ...n, type: "confirmation" as const } : n,
+    );
+    expect(
+      unconfirmedWrites({ ...guided, workflow: { ...spec.workflow, nodes } }),
+    ).toEqual([]);
+    expect(place.tool).toBe("book_slot");
+    expect(unconfirmedWrites(spec)).toEqual([]);
+  });
+});
+
+describe("checks for flexible agents", () => {
+  const withEnding = (say: string) => {
+    const { spec } = build();
+    const ending = spec.workflow.nodes.find((n) => n.type === "call_ending")!;
+    ending.say = say;
+    return spec;
+  };
+
+  test("a closing line that asks a question or runs long is flagged; a short goodbye isn't", () => {
+    expect(closingFlags(withEnding("Thanks! Will you come again?"))).toEqual([
+      expect.objectContaining({
+        code: "closing_line",
+        message: expect.stringContaining("asks a question"),
+      }),
+    ]);
+    expect(closingFlags(withEnding("Thank you. ".repeat(20)))).toEqual([
+      expect.objectContaining({
+        message: expect.stringContaining("is long"),
+      }),
+    ]);
+    expect(closingFlags(withEnding("Thank you, goodbye!"))).toEqual([]);
+  });
+
+  test("a new agent's problems include the closing flag", () => {
+    const response = bakeryResponse();
+    const ending = response.steps.find((s) => s.type === "call_ending")!;
+    ending.say = "Anything else?";
+    expect(build(response).problems.map((p) => p.code)).toContain(
+      "closing_line",
+    );
+  });
+
+  test("making an agent flexible drops caller-phone asks, unless a tool needs one, and keeps the rest", () => {
+    const withPhone = build().spec; // every bakery tool takes "phone"
+    const noTool = {
+      ...withPhone,
+      tools: withPhone.tools.map((t) => ({
+        ...t,
+        input_schema: { type: "object", properties: {} },
+      })),
+    } as AgentSpec;
+    const asks = (s: AgentSpec) =>
+      s.workflow.nodes.flatMap((n) => n.fields ?? []).map((f) => f.name);
+    expect(asks(noTool)).toContain("phone");
+    const fixed = makeFlexible(noTool);
+    expect(asks(fixed)).not.toContain("phone");
+    expect(validateWorkflow(fixed)).toEqual([]);
+    expect(fixed.tools).toEqual(noTool.tools);
+    // a tool that needs a stated phone keeps it
+    expect(asks(makeFlexible(withPhone))).toContain("phone");
+  });
+
+  test("a confirmation step on a plain path is removed; one a branch leads into stays", () => {
+    const spec = AgentSpec.parse(
+      JSON.parse(
+        readFileSync(
+          new URL(
+            "../../../../../packages/agent-config/fixtures/spec/valid/gas-support-telugu.json",
+            import.meta.url,
+          ),
+          "utf8",
+        ),
+      ),
+    );
+    const before = spec.workflow.nodes.some((n) => n.type === "confirmation");
+    const fixed = makeFlexible(spec);
+    const after = fixed.workflow.nodes.filter((n) => n.type === "confirmation");
+    expect(before).toBe(true);
+    expect(after).toEqual([]);
+    expect(validateWorkflow(fixed)).toEqual([]);
   });
 });

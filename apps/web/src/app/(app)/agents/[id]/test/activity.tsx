@@ -35,8 +35,19 @@ export function Activity({ event }: { event: CallEvent }) {
     case "tool":
       return (
         <details className="min-w-0 wrap-break-word">
-          <summary className={event.ok ? undefined : "text-destructive"}>
-            {event.ok ? "Ran" : "Failed:"} {event.name} · {event.ms} ms
+          <summary
+            className={
+              event.ok || event.needs_confirmation
+                ? undefined
+                : "text-destructive"
+            }
+          >
+            {event.ok
+              ? "Ran"
+              : event.needs_confirmation
+                ? "Waiting for the caller's yes:"
+                : "Failed:"}{" "}
+            {event.name} · {event.ms} ms
           </summary>
           <p className="mt-1 min-w-0 text-xs text-muted-foreground wrap-break-word">
             Sent {JSON.stringify(event.input)}

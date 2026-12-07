@@ -37,8 +37,12 @@ const field = (name: string): Step["fields"][number] => ({
   type: "text",
   required: true,
 });
-const tool = (id: string) => ({
+const tool = (
+  id: string,
+  role = "request" as "request" | "offer" | "record",
+) => ({
   id,
+  role,
   name: id.replaceAll("_", " "),
   description: `Runs ${id}`,
   parameters: [
@@ -207,13 +211,9 @@ export const bakeryResponse = (): GeneratedAgent => ({
     step(
       "payment_link",
       "tool_execution",
-      ["next confirm", "fallback confirm"],
+      ["next place_order", "fallback place_order"],
       { tool: "send_payment_link" },
     ),
-    step("confirm", "confirmation", [
-      "next place_order",
-      "fallback order: Caller wants to change something",
-    ]),
     step("place_order", "tool_execution", ["next closing", "fallback person"], {
       tool: "create_order",
     }),
@@ -245,11 +245,11 @@ export const bakeryResponse = (): GeneratedAgent => ({
   ],
   tools: [
     tool("check_area"),
-    tool("send_payment_link"),
+    tool("send_payment_link", "offer"),
     tool("create_order"),
     tool("find_order"),
     tool("create_ticket"),
-    tool("save_to_crm"), // only a post-call action runs it
+    tool("save_to_crm", "record"), // only a post-call action runs it
     tool("left_over"), // nothing uses it
   ],
   role: "You answer calls for Sweet Bakes, a bakery.",
